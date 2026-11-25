@@ -226,10 +226,15 @@ class BehaviourEngine(BaseEngine):
                 "groom_5ht2a_gain": Param(1.6, "per unit response", Evidence.ASSUMED,
                                           "grooming sensitivity to cortical Gq drive",
                                           cv=0.6, lower=0.0, upper=10.0),
+                # A location on a signed axis, so its spread is an absolute
+                # standard deviation and not a coefficient of variation: a cv
+                # is multiplicative and cannot describe a quantity that is
+                # negative.  0.135 is the 30% of the nominal value that the cv
+                # was meant to express.
                 "catalepsy_midpoint": Param(-0.45, "balance units", Evidence.ASSUMED,
                                             "balance at which the catalepsy index "
-                                            "reaches one half", cv=0.3,
-                                            sd=None, lower=-3.0, upper=0.0),
+                                            "reaches one half", sd=0.135,
+                                            lower=-3.0, upper=0.0),
                 "catalepsy_slope": Param(6.0, "per unit", Evidence.ASSUMED,
                                          "steepness of the catalepsy index", cv=0.4,
                                          lower=0.5, upper=40.0),

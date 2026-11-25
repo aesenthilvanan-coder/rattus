@@ -52,6 +52,15 @@ engine resolves the index of `neural.da` once, then reads dopamine straight out
 of `y` inside the derivative, rather than receiving a value latched at the last
 tick.
 
+- **Sweeps run one simulation per process.** `core.parallel.run_tasks` is the
+  only way a scorecard pass or an ensemble reaches the machine's cores. It is
+  not a process pool, for a reason worth keeping: a pool deadlocks when a
+  worker is killed abruptly, because the child can die holding the lock on the
+  queue the parent reads, and a sweep that hangs cannot be told apart from one
+  that is still working. Here every task ends in a result, an error, or a
+  deadline the parent enforces. It also bounds memory, which a long pass
+  otherwise exhausts.
+
 `python -m rattus coupling` probes the Jacobian at several states and prints
 which state blocks actually influence which. That is the assembled organism's
 real coupling graph, as opposed to the one the design intended.
@@ -64,14 +73,25 @@ CompoundSpec(name, smiles, doses, measured_*)
   v
 MolecularEngine.register ------ descriptors, calibrated logP, fingerprint
 MolecularEngine.profile  ------ per-target GP: pKi mean + sd + similarity
-  |                             applicability gate; efficacy from neighbours
+  |                             applicability gate; efficacy from neighbours,
+  |                             and at a transporter, substrate status from the
+  |                             pharmacophore where neighbours cannot carry it
   |                             -> Interaction(kon, koff, tau, mechanism)
   v
 derive_disposition ------------ fu, Kp by tissue, Kp,uu, PS_in/PS_out,
-  |                             CLint, CL_renal, ka
+  |                             CLint, CL_renal, ka.  Kp,uu is passive
+  |                             permeability divided by an apparent
+  |                             P-glycoprotein efflux ratio, so a transporter
+  |                             liability lowers brain exposure without
+  |                             touching the plasma model
   v
-PharmacokineticsEngine -------- amounts in 17 compartments; publishes unbound
-  |                             brain and plasma concentration from state
+PharmacokineticsEngine -------- amounts in 18 compartments; publishes unbound
+  |                             brain and plasma concentration from state.
+  |                             Two depots: an injected dose crosses the
+  |                             peritoneal mesothelium about twenty times
+  |                             faster than an oral one crosses the gut, both
+  |                             draining portally so first pass applies to
+  |                             both
   v
 ReceptorEngine ---------------- occupancy ODE (slow ligands) + competitive
   |                             equilibrium (fast ligands); operational

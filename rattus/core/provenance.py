@@ -79,6 +79,19 @@ class Param:
             raise ValueError(f"{self.source}: give cv or sd, not both")
         if self.cv is not None and self.cv < 0:
             raise ValueError("cv must be >= 0")
+        if self.cv and self.value <= 0:
+            # A coefficient of variation is multiplicative, so it cannot
+            # describe a parameter that is zero or negative -- and a
+            # lognormal cannot be centred there either.  Caught here rather
+            # than at sampling time: the alternative is what happened, which
+            # is a parameter that works in every ordinary simulation and makes
+            # every member of an ensemble fail, because sampling is the only
+            # path that touches it.  A signed quantity takes ``sd``.
+            raise ValueError(
+                f"{self.source or 'parameter'}: cv={self.cv} with a "
+                f"non-positive value ({self.value}); a coefficient of "
+                "variation is multiplicative, so give sd= for a quantity "
+                "that can be zero or negative")
 
     # ---- sampling -------------------------------------------------------
     def sample(self, rng) -> float:

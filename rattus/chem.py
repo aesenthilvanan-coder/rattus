@@ -120,21 +120,67 @@ class Molecule:
                 x = parent[x]
             return x
 
-        ring_bonds: list[Bond] = []
         for bd in self.bonds:
             ra, rb = find(bd.a), find(bd.b)
-            if ra == rb:
-                ring_bonds.append(bd)
-            else:
+            if ra != rb:
                 parent[ra] = rb
-        # For each ring-closing bond, the shortest path between its ends in the
-        # rest of the graph gives a ring; this is the standard smallest-set
-        # approximation and is sufficient for descriptor work.
-        self.rings: list[list[int]] = []
-        for bd in ring_bonds:
+        n_components = len({find(i) for i in range(n)}) if n else 0
+        #: Number of independent cycles (the circuit rank).  A correct ring
+        #: perception has to return exactly this many rings.
+        cycle_rank = len(self.bonds) - n + n_components
+
+        # A minimal cycle basis, found the standard way (Horton): take the
+        # shortest cycle through every bond as a candidate, then accept
+        # candidates from smallest upwards, keeping one only if its bond set is
+        # linearly independent over GF(2) of those already accepted.  The
+        # result is the smallest set of smallest rings, and it has exactly
+        # ``cycle_rank`` members.
+        #
+        # The previous implementation took one cycle per ring-closing bond, as
+        # chosen by a spanning tree, which is only correct for a molecule whose
+        # rings share no bonds.  In a fused or bridged system -- a purine, an
+        # indole, a morphinan -- the shortest path for one ring-closing bond
+        # often runs through the fusion and returns a ring already found, so
+        # the same ring came back twice and a real one was missed entirely.
+        # Morphine's benzene ring was not in the list at all, and that is not a
+        # cosmetic descriptor error: ring size decides whether an aromatic
+        # nitrogen is treated as imidazole-like or pyridine-like, and so feeds
+        # the pKa, logD, free fraction and every partition coefficient.
+        bond_bit = {id(bd): i for i, bd in enumerate(self.bonds)}
+        candidates: list[tuple[int, list[int], int]] = []
+        seen_masks: set[int] = set()
+        for bd in self.bonds:
             path = self._shortest_path(bd.a, bd.b, exclude=bd)
-            if path:
-                self.rings.append(path)
+            if not path:
+                continue
+            mask = 1 << bond_bit[id(bd)]
+            ok = True
+            for u, v in zip(path, path[1:]):
+                e = self.bond_between(u, v)
+                if e is None:
+                    ok = False
+                    break
+                mask |= 1 << bond_bit[id(e)]
+            if not ok or mask in seen_masks:
+                continue
+            seen_masks.add(mask)
+            candidates.append((len(path), path, mask))
+        candidates.sort(key=lambda c: c[0])
+
+        self.rings: list[list[int]] = []
+        basis: list[int] = []        # row-echelon masks
+        for _size, path, mask in candidates:
+            if len(self.rings) >= cycle_rank:
+                break
+            reduced = mask
+            for row in basis:
+                if reduced & (row & -row):      # leading bit of this row
+                    reduced ^= row
+            if reduced == 0:
+                continue                        # dependent: not a new ring
+            basis.append(reduced)
+            basis.sort(key=lambda r: (r & -r))
+            self.rings.append(path)
         for ring in self.rings:
             size = len(ring)
             for i in ring:
@@ -537,6 +583,116 @@ def atom_types(mol: Molecule) -> list[str]:
     return out
 
 
+#: Inductive lowering of amine basicity by an electron-withdrawing group, in
+#: pKa units, quoted for a group on the carbon that bears the nitrogen.
+#:
+#: This is the standard rule-based construction -- a parent-class pKa plus
+#: substituent increments that attenuate with distance (Perrin, Dempsey &
+#: Serjeant, *pKa Prediction for Organic Acids and Bases*, 1981; the falloff is
+#: the classical Taft one).  Each increment is anchored on simple amines whose
+#: pKa is textbook, not on drugs:
+#:
+#:   ethylamine 10.7 -> benzylamine 9.3 gives an aromatic ring at -1.4, and
+#:     2-phenylethylamine at 9.8 confirms the falloff (-0.9 one bond further)
+#:   -> 2-aminoethanol 9.5 gives oxygen -1.2 one bond out, so -2.0 adjacent,
+#:     and 3-amino-1-propanol at 10.0 confirms it (-0.7 two bonds out)
+#:   -> 2-chloroethylamine 8.5 gives chlorine -2.2 one bond out
+#:
+#: Those anchors are in ``data.reference.PKA_BASE_ANCHORS``.  The drug pKa
+#: table beside them is an evaluation set: no increment here is fitted to it.
+_INDUCTIVE_ALPHA: dict[str, float] = {
+    "O": -2.0,          # hydroxyl, ether, ester oxygen
+    "N": -2.0,          # second amine, amide or ring nitrogen
+    "S": -1.5,
+    "F": -4.0,
+    "Cl": -3.7,
+    "Br": -3.5,
+    "I": -3.0,
+    "carbonyl": -2.2,   # a C=O carbon
+    "nitrile": -3.5,
+    "aromatic": -1.4,   # an aromatic ring, counted once at its nearest atom
+}
+
+#: Attenuation per bond beyond the carbon bearing the nitrogen.
+_INDUCTIVE_FALLOFF = 0.60
+
+#: How far from the nitrogen a substituent is still allowed to matter.
+_INDUCTIVE_MAX_BONDS = 5
+
+#: The most basicity a pile-up of substituents may remove.  Increments are
+#: additive in the scheme, but a nitrogen with four withdrawing groups around
+#: it is outside the range the increments were measured in, and unbounded
+#: addition would predict a negative pKa for an ordinary drug amine.
+_INDUCTIVE_FLOOR = -6.0
+
+
+def _inductive_shift(mol: Molecule, n_idx: int, *, skip: set[int]) -> float:
+    """Total inductive lowering of the pKa of the basic nitrogen ``n_idx``.
+
+    Breadth-first from the nitrogen, counting each electron-withdrawing group
+    once at its shortest path and attenuating by distance.  ``skip`` holds
+    atoms already accounted for by the nitrogen's own class -- the aromatic
+    ring of an aniline or a pyridine is what makes it weakly basic in the
+    first place, so counting it again would subtract the same effect twice.
+
+    Two groups are deliberately not counted.  The carbons directly bonded to
+    the nitrogen are what make it primary, secondary or tertiary, which the
+    class pKa already carries.  And a halogen on an aromatic carbon is left to
+    the ring term: its effect reaches the nitrogen through the ring as a
+    Hammett substituent effect, which is not what these aliphatic increments
+    measure, and adding it on top double-counts the ring.
+    """
+    dist = {n_idx: 0}
+    queue = [n_idx]
+    contributions: list[float] = []
+    counted_rings: set[frozenset[int]] = set()
+    rings = [frozenset(r) for r in mol.aromatic_rings()]
+    while queue:
+        i = queue.pop(0)
+        d = dist[i]
+        if d >= _INDUCTIVE_MAX_BONDS:
+            continue
+        for v in mol.neighbors(i):
+            if v in dist:
+                continue
+            dist[v] = d + 1
+            queue.append(v)
+            if dist[v] < 2 or v in skip:
+                continue
+            a = mol.atoms[v]
+            atten = _INDUCTIVE_FALLOFF ** (dist[v] - 2)
+            if a.aromatic:
+                ring = next((r for r in rings if v in r), None)
+                if ring is None or ring in counted_rings:
+                    continue
+                counted_rings.add(ring)
+                contributions.append(_INDUCTIVE_ALPHA["aromatic"] * atten)
+                continue
+            if a.symbol in ("F", "Cl", "Br", "I"):
+                if any(mol.atoms[w].aromatic for w in mol.neighbors(v)):
+                    continue        # left to the ring term
+                contributions.append(_INDUCTIVE_ALPHA[a.symbol] * atten)
+            elif a.symbol in _INDUCTIVE_ALPHA:
+                contributions.append(_INDUCTIVE_ALPHA[a.symbol] * atten)
+            elif a.symbol == "C":
+                if any(bd.order >= 3 for _, bd in mol.adj[v]):
+                    contributions.append(_INDUCTIVE_ALPHA["nitrile"] * atten)
+                elif mol.has_double_to(v, "O") or mol.has_double_to(v, "S"):
+                    contributions.append(_INDUCTIVE_ALPHA["carbonyl"] * atten)
+
+    # Diminishing returns.  The increments are measured one substituent at a
+    # time, and adding four of them outright predicts an aliphatic amine less
+    # basic than pyridine, which no drug amine is: the second and later groups
+    # withdraw from a nitrogen the first has already drained.  So the largest
+    # contribution counts in full and each further one is damped by the same
+    # factor that carries distance, which keeps every single-substituent
+    # anchor exactly where it was measured and introduces no new constant.
+    contributions.sort()
+    shift = sum(c * _INDUCTIVE_FALLOFF ** k
+                for k, c in enumerate(contributions))
+    return max(shift, _INDUCTIVE_FLOOR)
+
+
 def basic_centres(mol: Molecule) -> list[tuple[int, str, float]]:
     """Ionisable basic nitrogens with an assigned pKa.
 
@@ -591,8 +747,43 @@ def basic_centres(mol: Molecule) -> list[tuple[int, str, float]]:
                     key = "aryl_amidine" if conj else "guanidine"
                 elif n_count >= 2 and mol.has_double_to(v, "N"):
                     key = "aryl_amidine" if conj else "amidine"
-        out.append((a.idx, key, _BASIC_PKA[key]))
+        out.append((a.idx, key, _shifted_pka(mol, a, key)))
     return out
+
+
+def _shifted_pka(mol: Molecule, a: Atom, key: str) -> float:
+    """Class pKa plus its inductive correction, floored at a physical value.
+
+    Without the correction every aliphatic amine in a drug molecule is
+    predicted at the pKa of ethylamine, which over-predicts the basicity of
+    very nearly every real drug: the nitrogen almost always sits two or three
+    bonds from an ether, a carbonyl or an aromatic ring.  That error does not
+    stay local -- it propagates into logD at pH 7.4, the free fraction, every
+    tissue partition coefficient and the ionisation penalty on brain entry.
+    """
+    skip: set[int] = set()
+    if key in ("pyridine", "imidazole"):
+        # the nitrogen's own ring: its conjugation is what the class pKa
+        # already describes, so counting it again subtracts it twice.  A ring
+        # merely *fused* to it is not skipped, because its substituents are a
+        # further, real effect -- the difference between imidazole near 7 and
+        # the purine nitrogen of caffeine near zero is the two carbonyls on
+        # the ring fused to it.
+        for ring in mol.aromatic_rings():
+            if a.idx in ring:
+                skip.update(ring)
+    elif key in ("amine.aryl", "aryl_amidine"):
+        # an exocyclic nitrogen on an aromatic ring: skip that ring
+        aromatic_nbrs = [v for v in mol.neighbors(a.idx)
+                         if mol.atoms[v].aromatic]
+        for ring in mol.aromatic_rings():
+            if any(v in ring for v in aromatic_nbrs):
+                skip.update(ring)
+    shift = _inductive_shift(mol, a.idx, skip=skip)
+    return float(max(_BASIC_PKA[key] + shift, 0.0))
+
+
+
 
 
 def acidic_centres(mol: Molecule) -> list[tuple[int, str, float]]:
@@ -648,6 +839,7 @@ class Descriptors:
     strongest_acid_pka: float | None
     halogens: int
     mr: float  # molar refractivity surrogate
+    n_plus_o: int  # nitrogen + oxygen count; the transporter-recognition term
 
     def as_dict(self) -> dict[str, float]:
         d = {k: v for k, v in self.__dict__.items() if k != "smiles"}
@@ -707,7 +899,231 @@ def descriptors(mol: Molecule) -> Descriptors:
         strongest_acid_pka=min((p for _, _, p in acids), default=None),
         halogens=halogens,
         mr=mr,
+        n_plus_o=sum(1 for a in mol.atoms if a.symbol in ("N", "O")),
     )
+
+
+# ---------------------------------------------------------------------------
+# active-transport liability
+# ---------------------------------------------------------------------------
+
+
+def _soft_step(x: float, midpoint: float, width: float) -> float:
+    """A logistic step from 0 to 1, crossing 0.5 at ``midpoint``."""
+    return 1.0 / (1.0 + math.exp(-(x - midpoint) / width))
+
+
+def pgp_efflux_score(desc: Descriptors) -> float:
+    """Structural likelihood that a molecule is a P-glycoprotein substrate, 0-1.
+
+    This is a *recognition* score, not a rate.  It exists because the brain
+    exposure model was otherwise purely passive: Kp,uu was predicted from polar
+    surface area, hydrogen-bond donors and ionisation, which describe how
+    easily a molecule crosses a membrane and say nothing about whether a
+    transporter carries it back out.  Established P-gp substrates were
+    therefore over-predicted several-fold, which is a missing mechanism rather
+    than a mis-set coefficient.
+
+    The thresholds are Didziapetris' "rule of fours" (*Quant. Struct.-Act.
+    Relat.* 2003), which separates substrates from non-substrates on three
+    descriptors: substrates tend to have N+O >= 8, molecular weight above 400,
+    and no strongly acidic centre; non-substrates tend to have N+O <= 4 and
+    molecular weight below 400.  The two size-and-polarity criteria are read
+    as logistic steps rather than hard cut-offs, so a molecule either side of a
+    threshold is not reclassified by one atom, and the acid criterion acts as a
+    veto because an anion at blood pH is poorly recognised.
+
+    **No coefficient here is fitted to the rat Kp,uu measurements this model is
+    scored against.** The thresholds come from the published rule; the single
+    free parameter -- how many log units of efflux a full liability score buys
+    -- is ``kpuu_pgp`` in the disposition coefficients, which is selected by
+    leave-one-compound-out cross-validation and is zero in the shipped prior.
+    Keeping the recognition rule unfitted is what stops the term from becoming
+    a per-compound correction factor dressed up as a mechanism.
+    """
+    i_no = _soft_step(float(desc.n_plus_o), 6.0, 1.0)
+    i_mw = _soft_step(desc.mw, 400.0, 40.0)
+    score = 0.5 * (i_no + i_mw)
+    if desc.strongest_acid_pka is not None and desc.strongest_acid_pka < 4.0:
+        # a permanent anion is a poor substrate whatever its size
+        score *= 0.25
+    return float(min(max(score, 0.0), 1.0))
+
+
+def efflux_ratio(desc: Descriptors, coefficient: float) -> float:
+    """Apparent efflux ratio implied by the liability score.
+
+    ``coefficient`` is the ``kpuu_pgp`` regression coefficient, which is at
+    most zero because efflux can only lower unbound brain exposure: it is the
+    change in log10 Kp,uu at a liability score of one.  The returned ratio is
+    therefore ``10 ** (-coefficient * score)``, at least 1.0, and exactly 1.0
+    for the shipped prior where the coefficient is zero.  A positive
+    coefficient would mean a transporter concentrating the drug in brain, which
+    this score is not evidence for, so it is clamped out.
+
+    Returned as a ratio rather than folded silently into Kp,uu so that the
+    report can name the mechanism it attributes the loss of brain exposure to,
+    and so that a measured Kp,uu overrides it entirely.
+    """
+    return float(10.0 ** (-min(coefficient, 0.0) * pgp_efflux_score(desc)))
+
+
+# ---------------------------------------------------------------------------
+# monoamine transporter substrate recognition
+# ---------------------------------------------------------------------------
+
+#: Largest molecular weight at which the substrate score is still 1.0, and the
+#: width of the logistic fall-off above it.  Every characterised monoamine
+#: transporter substrate is small (amphetamine 135, methamphetamine 149,
+#: MDMA 193, para-chloroamphetamine 169, 4-methylaminorex 176); every
+#: characterised pure blocker that carries the same amine motif is not
+#: (fenfluramine's N-ethyl-trifluoromethyl ring brings it to 231 and it is a
+#: weak substrate at best, while cocaine, methylphenidate and the SSRIs are
+#: all above 270).  The threshold is the published size boundary of the
+#: substrate pharmacophore, not a value chosen to fit this package's table.
+_SUBSTRATE_MW_CEILING = 210.0
+_SUBSTRATE_MW_WIDTH = 25.0
+
+#: Heaviest substituent, in heavy atoms, allowed on the amine nitrogen before
+#: translocation is sterically blocked.  N-methyl is tolerated (methamphetamine
+#: is a full substrate), N-ethyl is marginal, anything larger is not: the
+#: nitrogen has to sit in a small polar pocket for the carrier to complete its
+#: conformational cycle.
+_SUBSTRATE_N_BULK_LIMIT = 2.0
+
+
+def _is_unhindered_aliphatic_amine(mol: Molecule, i: int) -> bool:
+    """Is atom ``i`` a primary or secondary amine nitrogen outside a ring?
+
+    A ring nitrogen cannot present itself to the carrier's binding site in the
+    extended conformation translocation needs, and a tertiary or quaternary
+    nitrogen is both too bulky and, when quaternary, permanently charged.
+    """
+    a = mol.atoms[i]
+    if a.symbol != "N" or a.aromatic or a.in_ring or a.charge > 0:
+        return False
+    heavy = mol.neighbors(i)
+    if len(heavy) > 2:                      # tertiary or quaternary
+        return False
+    # The carbon the nitrogen sits on must be acyclic.  Translocation requires
+    # the extended beta-arylalkylamine conformation, and an amine hung off a
+    # ring carbon -- ketamine's cyclohexanone, for instance -- cannot adopt it
+    # however small the molecule is.  That is a geometric impossibility rather
+    # than a tendency, so it is a veto.  Substitution *on* that carbon is not:
+    # phentermine's alpha,alpha-dimethyl centre is fully substituted and it is
+    # a full releaser, so a crowding penalty here would reject a known
+    # substrate.
+    for j in heavy:
+        if mol.atoms[j].symbol == "C" and mol.atoms[j].in_ring:
+            return False
+    # an amide, sulfonamide, nitrile or imine nitrogen is not a basic amine
+    if mol.has_double_to(i, "O") or mol.has_double_to(i, "N"):
+        return False
+    for j in heavy:
+        nb = mol.atoms[j]
+        if nb.symbol == "C" and (mol.has_double_to(j, "O")
+                                 or mol.has_double_to(j, "N")):
+            return False
+        if nb.symbol in ("S", "P") and mol.has_double_to(j, "O"):
+            return False
+    return True
+
+
+def _amine_substituent_bulk(mol: Molecule, i: int) -> float:
+    """Heavy atoms hanging off the nitrogen on its non-chain side.
+
+    Measured as the size of the smaller branch, so that the arylalkyl chain
+    itself is never counted as bulk: what matters is the *extra* group the
+    carrier has to accommodate beside it.
+    """
+    branches: list[int] = []
+    for j in mol.neighbors(i):
+        seen = {i, j}
+        stack = [j]
+        while stack:
+            k = stack.pop()
+            for m in mol.neighbors(k):
+                if m not in seen:
+                    seen.add(m)
+                    stack.append(m)
+        branches.append(len(seen) - 1)
+    if len(branches) < 2:
+        return 0.0
+    return float(min(branches))
+
+
+def monoamine_substrate_score(mol: Molecule, desc: Descriptors) -> float:
+    """Structural likelihood that a molecule is *translocated* by a monoamine
+    transporter, rather than merely binding to it, as a score from 0 to 1.
+
+    This is the one distinction in the whole model that binding affinity
+    cannot express, and it is worth an order of magnitude in the predicted
+    dopamine response: a blocker raises extracellular transmitter only as fast
+    as release replaces what uptake was removing, whereas a substrate is
+    carried inward, reverses the carrier and drives transmitter out of the
+    terminal directly.  Cocaine and amphetamine have comparable affinity at
+    the dopamine transporter and do not have comparable effects.
+
+    The recognition criteria are the substrate pharmacophore established by
+    the structure-activity work on releasers (Rothman and Baumann, and the
+    transporter-mechanism literature): a substrate is a small, conformationally
+    unconstrained beta-arylalkylamine -- an aromatic ring, a short saturated
+    chain, and a primary or secondary amine with no bulk on the nitrogen.
+    Blockers are larger and more rigid, and present the nitrogen inside a ring
+    or behind a substituent the carrier cannot accommodate.  Each criterion is
+    a necessary feature of translocation rather than a correlate of it, which
+    is why they act multiplicatively: failing any one of them is enough.
+
+    **Nothing here is fitted to this package's releaser annotations.** The
+    score is checked against them -- that is what
+    ``test_substrate_recognition_separates_releasers_from_blockers`` does --
+    and the thresholds come from the published pharmacophore, so the check is
+    a test of the rule rather than a restatement of a fit. It is used only
+    where the engine would otherwise have had no evidence at all: a transporter
+    ligand too dissimilar from every annotated reference ligand for similarity
+    to carry a conclusion, which used to be silently assigned "pure blocker".
+    """
+    if desc.aromatic_rings < 1 or desc.rings > 2:
+        return 0.0
+    # A zwitterion is not carried.  The monoamine transporters are sodium- and
+    # chloride-coupled and recognise an organic *cation*; a molecule carrying a
+    # carboxylate at blood pH presents no net positive charge to the binding
+    # site, which is why L-DOPA -- a beta-arylethylamine by every other
+    # criterion here -- reaches the brain on the large neutral amino acid
+    # carrier instead and is not released by reverse transport.
+    if desc.strongest_acid_pka is not None and desc.strongest_acid_pka < 5.0:
+        return 0.0
+    aromatic = {i for ring in mol.aromatic_rings() for i in ring}
+    if not aromatic:
+        return 0.0
+
+    best = 0.0
+    for a in mol.atoms:
+        if not _is_unhindered_aliphatic_amine(mol, a.idx):
+            continue
+        # distance to the nearest aromatic carbon, through saturated carbon
+        chain = min((len(mol._shortest_path(a.idx, j)) - 1
+                     for j in aromatic
+                     if mol._shortest_path(a.idx, j)), default=0)
+        if chain < 1 or chain > 4:
+            continue
+        # two or three bonds is the arylethyl- and arylpropyl-amine motif;
+        # one bond is an aniline, which is not basic enough to be carried, and
+        # four is already past the geometry the carrier recognises
+        geometry = {2: 1.0, 3: 0.8, 1: 0.0, 4: 0.25}[chain]
+        bulk = _amine_substituent_bulk(mol, a.idx)
+        steric = max(0.0, 1.0 - max(bulk - 1.0, 0.0)
+                     / _SUBSTRATE_N_BULK_LIMIT)
+        best = max(best, geometry * steric)
+    if best <= 0.0:
+        return 0.0
+
+    size = 1.0 - _soft_step(desc.mw, _SUBSTRATE_MW_CEILING,
+                            _SUBSTRATE_MW_WIDTH)
+    # a rigid, highly substituted skeleton cannot adopt the extended
+    # conformation translocation requires
+    flexibility = 1.0 if desc.rotb >= 1 else 0.5
+    return float(min(max(best * size * flexibility, 0.0), 1.0))
 
 
 # ---------------------------------------------------------------------------

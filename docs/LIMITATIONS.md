@@ -44,35 +44,142 @@ These were found by checking the model against values it was not fitted to, and
 are left in rather than tuned away, because each one marks a mechanism that is
 missing rather than a coefficient that is wrong.
 
-- **Active efflux is not structurally recognised.** Brain exposure is predicted
-  from polar surface area, hydrogen-bond donors, lipophilicity and ionisation.
-  Established P-glycoprotein substrates come out several-fold too high;
-  risperidone's unbound brain-to-plasma ratio is predicted near 0.5 against an
-  observed value nearer 0.1. Supply `--kpuu` if you have it.
-- **pKa prediction is rule-based.** Conjugated and cross-conjugated systems are
-  mis-assigned; clozapine's strongest base comes out about two log units high,
-  which propagates into its distribution coefficient and from there into every
-  partition coefficient. Nothing downstream corrects it.
+- **Active efflux is recognised only as a structural liability, not as a
+  transporter.** Brain exposure is predicted in two steps: a passive gradient
+  from polar surface area and hydrogen-bond donors, divided by an apparent
+  efflux ratio from a P-glycoprotein recognition score
+  (`chem.pgp_efflux_score`, the published "rule of fours" thresholds, nothing
+  in it fitted to the rat Kp,uu data). The single fitted number is the log
+  efflux ratio at full liability, and cross-validation selects it over every
+  passive-only model: Kp,uu leave-one-compound-out error falls from 0.265 to
+  0.231 log units, and the register's old worst case, risperidone, moves from
+  0.37 to 0.21 predicted against 0.18 observed, with its own measurement held
+  out. What this is **not** is a transporter. There is no P-gp protein, no
+  saturable kinetics, no competition between two substrates, no induction, no
+  regional difference in transporter density, and no other efflux or uptake
+  transporter (BCRP, OATP, OCT). Whether a given molecule is a substrate at
+  all is a prediction from two descriptors, and a false positive takes several
+  fold of brain exposure away from a compound that never had the liability.
+  Loperamide, the clearest substrate in the set, is still over-predicted (0.32
+  held out against 0.12 observed), and diazepam, which has no liability, came
+  out worse than it did under the passive model. Supply `--kpuu` if you have
+  it: a measurement replaces the whole step.
+- **Transporter substrate status is a pharmacophore rule, not a translocation
+  cycle.** Whether a molecule is carried *through* a monoamine transporter --
+  and so reverses it and drives transmitter out of the terminal -- or merely
+  occupies it is a distinction binding affinity cannot express, and it is worth
+  roughly an order of magnitude in the predicted dopamine response. It used to
+  be answered only from a per-compound annotation and its nearest chemical
+  neighbours, which meant a molecule unlike anything annotated was silently
+  declared a pure uptake blocker. It is now recognised from structure
+  (`chem.monoamine_substrate_score`): a small, flexible beta-arylalkylamine
+  with an unhindered primary or secondary amine on an acyclic carbon and no
+  carboxylate. The criteria are the published substrate pharmacophore and none
+  of them is fitted to this package's annotations, so those annotations are a
+  test set: every annotated releaser scores above 0.7 and every annotated
+  blocker below 0.04, and MDMA and phentermine -- substrates the annotations do
+  not cover -- are recognised. What this is **not** is a transporter cycle.
+  There is no inward translocation rate, no sodium or chloride coupling, no
+  competition between the drug and the endogenous transmitter for the carrier,
+  no trace-amine receptor contribution and no vesicular component, all of which
+  are part of how a real releaser works. The score is used as releasing
+  efficacy directly, which is conservative -- amphetamine scores 0.76 where its
+  annotated efficacy is 1.0 -- and it fires only where the engine had no
+  efficacy evidence at all, so it can add a mechanism the model was missing but
+  cannot overrule one it has. Phenylephrine is recognised as a partial
+  substrate, which is correct for the carrier and overstates how much of that
+  drug's action is indirect.
+- **A releaser's fold change is amplified by a small basal concentration.**
+  Reverse transport is modelled as a fraction of the carrier's own maximal
+  rate, which is right -- an absolute efflux rate makes the same releaser
+  deliver the same flux into a dense striatal terminal field and a sparse
+  cortical one -- but it means the *fold change* a pool shows goes as
+  `(Km + basal)/basal`. Any error in a small resting concentration is
+  magnified by that ratio, and the cortical dopamine pool is the smallest in
+  the model at 0.8 nM. Amphetamine at 2 mg/kg therefore comes out at 37-fold
+  in cortical dopamine where the measured rise is single-digit, and 17-fold in
+  cortical noradrenaline. The *direction* is a real consequence of the wiring
+  and survives: cortical dopamine is cleared by the noradrenaline transporter,
+  which amphetamine binds about three-fold more tightly than the dopamine
+  transporter, so the cortical rise should exceed the striatal one. The
+  magnitude is not usable. It is left in rather than corrected by lowering
+  `releaser_efflux_fraction`, which would be tuning a gain against the
+  endpoint it is then scored on, and would also break the striatal response in
+  the other direction. What is needed is a translocation cycle in which efflux
+  saturates, not a smaller coefficient.
+- **Intrinsic clearance has no structural dependence, so the exposure scale
+  does not discriminate between compounds.** Four exact rat clearance
+  measurements plus five censored lower bounds cannot support a
+  structure-clearance model. Every candidate carrying a structural term --
+  lipophilicity, or lipophilicity and polar surface area -- generalised worse
+  than an intercept alone, so model selection kept the intercept on the rule
+  this package applies everywhere else: leave-one-compound-out error 1.02 log
+  units against a prior of 1.31, with training error 0.91. The gap between
+  training and held-out error is the whole story; the structural terms fit the
+  four exact points better and predict a fifth compound worse. The consequence
+  is that every compound gets
+  the same intrinsic clearance, 165 mL/min for a 250 g rat, and comes out close
+  to flow-limited; what then distinguishes two drugs' exposure is the free
+  fraction, tissue partitioning and the renal route, not metabolism. Small
+  bases cleared more slowly than that constant are over-cleared, which is why
+  amphetamine reaches only 7% dopamine transporter occupancy at a dose that
+  behaviourally is well past threshold, and why its striatal dopamine rise is
+  smaller than cocaine's when it should be larger. This is the single largest
+  lever on every exposure-dependent prediction in the package. It is a data
+  limitation and not a coefficient to adjust: it needs measured rat
+  clearances, which `--clint` accepts per compound.
+- **pKa prediction is rule-based, and is corrected rather than uncorrected.**
+  Base pKa used to be a class constant, so every aliphatic amine in a drug was
+  predicted at the pKa of ethylamine: a **one-sided +1.9 log unit bias** over
+  an 18-drug reference set, every single compound over-predicted. That pushes
+  the neutral fraction at pH 7.4 the same way for all of them, and it
+  propagates into logD, free fraction, every partition coefficient and the
+  ionisation penalty on brain entry. Substituent increments with the classical
+  distance falloff (`chem._INDUCTIVE_ALPHA`, anchored on simple amines whose
+  pKa is textbook rather than on the drug set) bring that to a mean absolute
+  error of 0.81 units and a bias of +0.22. What remains is that
+  **cross-conjugated systems are still badly wrong**: caffeine's basic
+  nitrogen is an imidazole conjugated to two amide carbonyls and comes out at
+  4.8 against 0.6 observed, a 4.2 unit error, the worst in the set by a factor
+  of two, and the xanthine class with it. Nothing downstream corrects it. The
+  +0.22 residual bias is deliberately not subtracted off either, because an
+  offset fitted to the evaluation set would make the reported error
+  meaningless.
 - **Hepatic intrinsic clearance is a lipophilicity prior with a three-fold
   spread.** It sets the whole exposure scale, so it is usually the single most
   valuable measurement. Supply `--clint`.
-- **The fitted clearance relationship rests on five compounds.** `rattus
-  calibrate` improves all four disposition relationships out of sample, but the
-  clearance fit is the thinnest of them: nine measured rat clearance values,
-  four of which are flow-limited (cocaine, haloperidol, ketamine and morphine
-  all have blood clearance at or above hepatic blood flow, which makes the
-  well-stirred inversion singular) and are therefore dropped. Model selection
-  collapses the remaining five to an intercept alone — lipophilicity and polar
-  surface area do not earn their place at that sample size — and that intercept
-  is about 1.1 log units above the textbook prior. So the fitted model shifts
-  the global exposure scale by roughly an order of magnitude on the strength of
-  five observations, and it carries no structural dependence at all: every
-  compound gets the same intrinsic clearance per unit lipophilicity-free
-  baseline. A per-compound `--clint` overrides it and should be preferred
-  whenever one exists. The flow-limited exclusion is also a selection effect
-  worth naming: the four dropped compounds are the fast-cleared ones, so the
-  five that remain are not a random sample of chemistry.
-- **Calibrated logP carries 0.81 log units of leave-one-out error** over 55
+- **The clearance relationship rests on nine measurements, five of them only
+  bounds.** Hepatic intrinsic clearance sets the whole exposure scale and is
+  supported by less data than anything else in the model: nine measured rat
+  clearances. Five of those (clozapine, cocaine, haloperidol, ketamine,
+  morphine) are at or above hepatic blood flow, where the well-stirred
+  inversion is singular and no finite intrinsic clearance can be read off.
+  They are **censored, not dropped**: hepatic extraction is monotone in
+  intrinsic clearance, so a clearance at the flow limit says the intrinsic
+  clearance is at least the value producing that extraction, and the fit uses
+  that as a one-sided bound. Dropping them, which this fit used to do, is a
+  selection effect with a direction — the censored compounds are the
+  fast-cleared ones, so what remained was a slow-chemistry sample. Scored
+  leave-one-compound-out against all nine measured clearances, converted back
+  through the well-stirred liver:
+
+  | fitting rule | RMSE (log10 CL) | bias |
+  |---|---|---|
+  | drop the flow-limited rows | 0.63 | **−0.45**, a 2.8-fold systematic under-prediction |
+  | censor them | **0.34** | −0.08 |
+
+  What has *not* changed: there are still nine observations, model selection
+  still rejects lipophilicity and polar surface area as predictors at that
+  sample size, so **every compound without a measured CLint gets the same
+  intrinsic clearance per mg of microsomal protein**. The relationship carries
+  no structural dependence at all, and a 2-fold residual error on the
+  exposure scale is the floor under every concentration in the model. On the
+  four compounds the old rule selected for itself, the censored fit is
+  slightly *worse* (0.28 against 0.23) — that comparison is the biased one,
+  and it is quoted here so the trade is visible rather than hidden. A
+  per-compound `--clint` overrides the whole thing and should be preferred
+  whenever one exists.
+- **Calibrated logP carries 0.77 log units of leave-one-out error** over 55
   experimental values, and the atom-typing is a reduced form of the published
   scheme rather than the scheme itself.
 - **Affinity models have near-zero R² on most target panels.** With seven to
@@ -89,6 +196,11 @@ Things that are absent, and what that makes impossible:
   concentration pools.** Their receptors are modelled, so an exogenous ligand
   works, but the *endogenous* tone at those receptors is static. Withdrawal
   phenomena that depend on endogenous peptide depletion are not reachable.
+- **No transporter proteins.** The efflux term above is a structural
+  liability score, not a protein with a density, a Km and a Vmax. Nothing in
+  the model can express transporter saturation at high dose, a drug-drug
+  interaction at P-gp, a knockout or inhibitor experiment, or a regional
+  difference in barrier transport.
 - **No cytochrome P450 isoform model.** Metabolism is one lumped intrinsic
   clearance, so no drug-drug interaction through enzyme inhibition or
   induction, and no polymorphism.
@@ -151,6 +263,32 @@ by this release. The replacement register in `rattus validate` has no row above
 
 A direction-accuracy score on that benchmark is evidence that the mechanism
 chain is wired coherently. It is not evidence that the organism is right.
+
+## Cost, and what that constrains
+
+One integrated-resolution simulation allocates on the order of a gigabyte in
+transient arrays, and CPython does not return freed arena memory to the
+operating system. Every sweep — `rattus twin`, `rattus ensemble` — therefore
+runs each simulation in its own process through `core.parallel.run_tasks`, so
+resident memory is one run's worth per worker rather than the sum of every
+run's worst fragmentation. Run in a single process, a long pass ratchets
+upwards until the kernel kills it, and a killed sweep is indistinguishable, in
+the output, from a model that cannot finish.
+
+That runner is deliberately not a process pool. A pool can **deadlock** when a
+child is killed abruptly — the out-of-memory killer, a crash inside a native
+library — because the child can die holding the lock on the queue the parent
+is reading; the parent then waits forever and so does its shutdown. This
+happened here, and a per-simulation wall budget cannot catch it, because that
+budget is enforced inside the worker that died. `run_tasks` gives every task
+one of exactly three outcomes — a result, an error, or a deadline the *parent*
+enforces — so a sweep always finishes and always says what happened. If you
+add a new multi-run path, use it rather than a loop or a pool.
+
+The untreated animal is run once per resolution-and-duration and handed to
+each treated run, because a process per simulation cannot share an in-process
+cache and recomputing an identical trajectory per dose would double the cost
+of a sweep.
 
 ## How to use the output responsibly
 

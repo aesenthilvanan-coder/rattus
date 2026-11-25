@@ -26,12 +26,12 @@ learning: the next experiment worth running is the one at the top of it.
 from __future__ import annotations
 
 import math
-from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Sequence
 
 import numpy as np
 
+from .core.parallel import default_workers, run_tasks
 from .organism import (
     CompoundSpec,
     Contrast,
@@ -174,18 +174,34 @@ class UncertaintyEngine:
              self.affinity_csv)
             for i in range(n)
         ]
-        results: list[dict] = []
-        if workers and workers > 1:
-            with ProcessPoolExecutor(max_workers=workers) as ex:
-                for i, r in enumerate(ex.map(_run_member, jobs)):
-                    results.append(r)
-                    if progress:
-                        print(f"  ensemble {i+1}/{n}", flush=True)
-        else:
-            for i, j in enumerate(jobs):
-                results.append(_run_member(j))
-                if progress:
-                    print(f"  ensemble {i+1}/{n}", flush=True)
+        # One process per member, through the runner in ``core.parallel``.
+        # An ensemble is the longest-running thing in the package -- dozens of
+        # full organisms in sequence -- and each member allocates on the order
+        # of a gigabyte in transient arrays that CPython keeps rather than
+        # returns to the operating system.  Run in one process, resident
+        # memory ratchets up across members until the run is killed, which
+        # reads as an ensemble that cannot complete.  The runner also reports
+        # a member whose worker died instead of waiting on it: a failed member
+        # is already a first-class thing here, and it should stay that way
+        # when the cause is the operating system rather than the model.
+        done = [0]
+
+        def note(_key: str, _value: Any, _err: str | None) -> None:
+            done[0] += 1
+            if progress:
+                print(f"  ensemble {done[0]}/{n}", flush=True)
+
+        got, bad = run_tasks(
+            _run_member,
+            [(str(i), j) for i, j in enumerate(jobs)],
+            workers=default_workers(workers),
+            task_timeout_s=(config.wall_budget_s or 900.0) * 2.0 + 120.0,
+            on_done=note,
+        )
+        results: list[dict] = [got[k] for k in sorted(got, key=int)]
+        for key in sorted(bad, key=int):
+            results.append({"seed": jobs[int(key)][4], "failed": True,
+                            "error": bad[key]})
 
         ok = [r for r in results if not r["failed"]]
         failed = [r for r in results if r["failed"]]

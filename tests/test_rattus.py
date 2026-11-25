@@ -95,6 +95,100 @@ def test_ring_and_aromaticity_perception():
     assert len(m2.rings) == 1 and not m2.aromatic_rings()
 
 
+def test_ring_perception_returns_a_correct_cycle_basis():
+    """Every reference structure, checked against graph theory rather than
+    against an opinion: a connected molecule has exactly
+    ``bonds - atoms + 1`` independent rings, no ring may be a duplicate of
+    another, and an aromatic atom has to belong to some aromatic ring.
+
+    The last of those is the one that bit.  With one ring taken per
+    ring-closing bond, a fused or bridged system returned the same small ring
+    twice and dropped a real one: morphine's benzene ring was missing from the
+    list entirely, which silently changes how an aromatic nitrogen is
+    classified and therefore the pKa, logD and every partition coefficient
+    downstream.
+    """
+    from rattus.data.literature.structures import STRUCTURES
+
+    for name, smi in sorted(STRUCTURES.items()):
+        if not smi:
+            continue
+        m = parse_smiles(smi)
+        rank = len(m.bonds) - len(m.atoms) + 1
+        assert len(m.rings) == rank, (
+            f"{name}: {len(m.rings)} rings for a circuit rank of {rank}")
+        sets = [frozenset(r) for r in m.rings]
+        assert len(set(sets)) == len(sets), f"{name}: a ring is duplicated"
+        if any(a.aromatic for a in m.atoms):
+            in_aromatic = {i for r in m.aromatic_rings() for i in r}
+            orphans = [a.idx for a in m.atoms
+                       if a.aromatic and a.idx not in in_aromatic]
+            assert not orphans, f"{name}: aromatic atoms in no ring: {orphans}"
+
+
+def test_morphine_and_caffeine_ring_systems_are_right():
+    """Two specific shapes the previous perception got wrong: a bridged
+    polycyclic whose benzene ring was invisible, and a fused purine."""
+    morphine = parse_smiles("CN1CCC23c4c5ccc(O)c4OC2C(O)C=CC3C1C5")
+    assert len(morphine.rings) == 5
+    assert [len(r) for r in morphine.aromatic_rings()] == [6]
+    caffeine = parse_smiles(CAFFEINE)
+    assert sorted(len(r) for r in caffeine.rings) == [5, 6]
+    assert len(caffeine.aromatic_rings()) == 2
+
+
+def test_base_pka_reproduces_the_simple_amines_its_rules_came_from():
+    """The substituent increments are anchored on these, so if the scheme
+    cannot reproduce them it is wrong at the root and every drug pKa built on
+    it is wrong for a reason no drug-level number would reveal."""
+    from rattus.chem import basic_centres
+    from rattus.data.reference import PKA_BASE_ANCHORS
+
+    errs = {}
+    for name, (smi, exp) in PKA_BASE_ANCHORS.items():
+        centres = basic_centres(parse_smiles(smi))
+        assert centres, f"{name}: no basic centre found"
+        errs[name] = max(p for _, _, p in centres) - exp
+    worst = max(errs, key=lambda k: abs(errs[k]))
+    assert abs(errs[worst]) < 1.0, f"{worst} off by {errs[worst]:+.2f}: {errs}"
+    assert sum(abs(v) for v in errs.values()) / len(errs) < 0.35, errs
+
+
+def test_base_pka_of_real_drugs_is_not_systematically_overpredicted():
+    """The error that mattered was not scatter, it was bias.
+
+    Every aliphatic amine was predicted at the pKa of ethylamine, so every
+    drug base came out about two units too basic, which pushes the neutral
+    fraction at pH 7.4 the wrong way for all of them at once -- and logD, free
+    fraction, tissue partitioning and brain entry all follow it.  Scatter
+    averages out across a panel; a one-sided bias does not.
+
+    The thresholds here are deliberately loose.  This is a rule-based scheme
+    with no compound-specific knowledge, scored on a set it was not fitted to,
+    and tightening the bound until it just passes would be fitting it to this
+    test.
+    """
+    import numpy as np
+
+    from rattus.calibrate import _compounds
+    from rattus.data.reference import PKA_BASE_REFERENCE
+
+    cm = _compounds(list(PKA_BASE_REFERENCE))
+    errs = {}
+    for name, exp in PKA_BASE_REFERENCE.items():
+        assert name in cm, f"{name} has no structure"
+        got = cm[name].desc.strongest_base_pka
+        assert got is not None, f"{name}: no basic centre"
+        errs[name] = got - exp
+    e = np.array(list(errs.values()))
+    assert np.abs(e).mean() < 1.2, f"mean absolute error {np.abs(e).mean():.2f}"
+    assert abs(e.mean()) < 0.6, f"bias {e.mean():+.2f} log units: {errs}"
+    # caffeine is the known worst case and is kept in the set on purpose;
+    # nothing else may be as wrong as it is
+    others = [abs(v) for k, v in errs.items() if k != "caffeine"]
+    assert max(others) < 2.0, errs
+
+
 def test_bad_smiles_raise_rather_than_guess():
     for bad in ("", "c1ccccc", "CC(", "CC)", "[Xx"):
         try:
@@ -541,6 +635,63 @@ def test_every_parameter_carries_provenance():
         assert row["source"] or row["note"], row
 
 
+def test_every_parameter_can_actually_be_sampled():
+    """Every parameter in the fully assembled organism must survive being
+    drawn from its own prior.
+
+    This is the general form of a real bug: one behavioural parameter was a
+    negative location on a signed axis carrying a *coefficient of variation*,
+    which is multiplicative and cannot describe a negative quantity.  It
+    worked in every ordinary simulation, because nothing samples parameters
+    there, and made every member of every ensemble fail -- so `rattus
+    ensemble`, the command the documentation tells a reader to prefer over a
+    single run, could not complete at all.  Sampling the whole set here is
+    what would have caught it, and the integrated resolution matters: the
+    engine that held it is not assembled at lower ones.
+    """
+    rat = VirtualRat()
+    orc, _ = rat.build(VEHICLE, FAST)
+    rng = np.random.default_rng(0)
+    seen = 0
+    for eng in orc.engines:
+        for name, p in eng.params.items():
+            for _ in range(5):
+                x = p.sample(rng)
+                assert math.isfinite(x), f"{eng.name}.{name} sampled {x}"
+                if p.lower is not None:
+                    assert x >= p.lower - 1e-12, f"{eng.name}.{name}"
+                if p.upper is not None:
+                    assert x <= p.upper + 1e-12, f"{eng.name}.{name}"
+            seen += 1
+    assert seen > 100, f"only {seen} parameters were reached"
+
+
+def test_ensemble_completes_and_reports_intervals():
+    """`rattus ensemble` has to actually run, which it did not.
+
+    The documentation tells a reader to prefer an ensemble over a single
+    simulation and to quote its interval, and every member of it failed: the
+    sampler raised on one negative parameter that carried a coefficient of
+    variation, and nothing covered the path.  Two members is enough to catch
+    that class of failure -- a member that cannot be drawn, a result that
+    cannot be returned from a worker process -- without making the suite much
+    slower.
+    """
+    import dataclasses
+
+    from rattus.uncertainty import UncertaintyEngine
+
+    spec = CompoundSpec(name="haloperidol", smiles=HALOPERIDOL,
+                        doses=[DoseSpec(mg_per_kg=0.5, route="ip")])
+    cfg = dataclasses.replace(FAST, duration_hours=0.1)
+    ens = UncertaintyEngine().ensemble(spec, cfg, n=2)
+    assert ens.n_failed == 0, [m.get("error") for m in ens.members]
+    assert ens.n == 2
+    assert ens.endpoints, "no endpoint was summarised"
+    for name, iv in ens.endpoints.items():
+        assert iv["lo95"] <= iv["median"] <= iv["hi95"], (name, iv)
+
+
 def test_result_reports_its_own_weakest_link():
     rat = VirtualRat()
     res = rat.run(CompoundSpec("novel", "COc1ccc(cc1)C(=O)CCCN1CCC(CC1)c1ccccc1",
@@ -660,3 +811,59 @@ if __name__ == "__main__":
 
     warnings.filterwarnings("ignore")
     sys.exit(_main())
+
+
+# ---------------------------------------------------------------------------
+# memory, which is a correctness property here and not a performance one
+# ---------------------------------------------------------------------------
+
+def test_the_solver_is_never_asked_to_keep_its_internal_steps():
+    """`solve_ivp` must always be given `t_eval`.
+
+    With neither ``t_eval`` nor ``dense_output``, SciPy returns every internal
+    step it took.  At 729 states and a stiff macro step that needs tens of
+    thousands of them, that array alone reaches gigabytes -- transient, but
+    large enough that the out-of-memory killer ends the process, which on a
+    shared machine looks like an unrelated test failing at random.  Only the
+    end of each interval is ever read (``sol.y[:, -1]``), so the argument
+    costs nothing and the omission is pure waste.
+
+    Checked structurally rather than by measuring memory, because a threshold
+    on resident size would depend on what else is running.
+    """
+    import ast
+    import inspect
+
+    from rattus.core import orchestrator
+
+    tree = ast.parse(inspect.getsource(orchestrator))
+    calls = [n for n in ast.walk(tree)
+             if isinstance(n, ast.Call)
+             and isinstance(n.func, ast.Name) and n.func.id == "solve_ivp"]
+    assert calls, "no solve_ivp call found; has the integrator moved?"
+    for call in calls:
+        kw = {k.arg for k in call.keywords}
+        assert "t_eval" in kw, (
+            f"solve_ivp at line {call.lineno} keeps every internal step")
+
+
+def test_the_recorded_trajectory_cannot_grow_without_bound():
+    """A long run must not store a state-vector copy per record tick.
+
+    Every snapshot copies the whole state vector, so duration times record
+    rate times state size is a real allocation: twenty hertz over six
+    simulated hours would be 432,000 copies of 729 doubles.  The orchestrator
+    caps the number of snapshots instead and reports the rate it actually
+    used, so a reader comparing two runs can see that their time resolution
+    differs rather than guessing.
+    """
+    from rattus.core.orchestrator import MAX_HISTORY_POINTS, Orchestrator
+
+    cfg = ExperimentConfig(duration_hours=0.02, record_hz=1e4,
+                           max_macro_dt=5.0, resolution="organ")
+    orc, _ = VirtualRat().build(VEHICLE, cfg)
+    rep = orc.run(cfg.duration_hours * 3600.0)
+    assert len(orc.state.history) <= MAX_HISTORY_POINTS + 2, (
+        f"{len(orc.state.history)} snapshots kept")
+    assert rep.record_hz_reduced, "a 10 kHz request should have been thinned"
+    assert rep.effective_record_hz < 1e4

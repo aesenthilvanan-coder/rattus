@@ -9,6 +9,11 @@ prediction that arrives with the mechanism that produced it, the provenance of
 every parameter it rests on, an interval that reflects what is not known, and a
 named statement of which single assumption the answer is most sensitive to.
 
+[docs/VISION.md](docs/VISION.md) states what the project is for and why it is
+built as a reconstruction rather than a predictor, including which of its
+knowledge is established, which is inferred and scoreable, and which does not
+exist yet.
+
 ## The one architectural commitment
 
 A conventional model learns `drug -> outcome`. This one computes:
@@ -52,7 +57,20 @@ python -m rattus calibrate --dry-run            # fit disposition to measured PK
 python -m rattus ingest --template runs/        # blank input templates
 python tests/test_rattus.py
 python -m pytest tests -q
+python scripts/run_suite.py                     # same suite, bounded memory
 ```
+
+The suite used to be killed by the out-of-memory killer, at a different test
+each time. The cause was not a leak: `solve_ivp` was called with neither
+`t_eval` nor `dense_output`, so SciPy returned every internal step it took, and
+at 729 states a stiff interval produced a transient of several gigabytes --
+when the only thing ever read from it was the final column. The heaviest test
+now peaks at under 100 MB. `RATTUS_TEST_RSS=1 python -m pytest tests -q -s`
+prints resident size after every test if you want to watch it.
+`scripts/run_suite.py` remains as the defence rather than the fix: it runs the
+suite as several shorter processes, so a machine that is short of memory for
+another reason loses one chunk instead of the run, and a killed chunk is
+reported as killed rather than as a failing test.
 
 As a library:
 
@@ -122,8 +140,26 @@ Measured on this machine, not claimed:
 
 - **Ertl TPSA**: 1.05 Å² mean absolute error against published values on a
   10-compound check.
-- **Calibrated logP**: leave-one-out RMSE 0.81 log units over 55 experimental
+- **Calibrated logP**: leave-one-out RMSE 0.77 log units over 55 experimental
   values.
+- **Base pKa**: mean absolute error 0.81 log units and a bias of +0.22 over an
+  18-drug reference set none of the rules were fitted to, and 0.17 over the
+  simple amines they are anchored on. The rules were previously a class
+  constant per amine type, which over-predicted all 18 by a mean of +1.9.
+- **Hepatic clearance**: leave-one-compound-out RMSE 0.34 log units and a
+  bias of −0.08 against all nine measured rat clearances, with the five
+  flow-limited ones entered as lower bounds. Dropping those instead, as the
+  fit used to, gives 0.63 and a −0.45 bias: a 2.8-fold systematic
+  under-prediction, because the compounds it drops are the fast-cleared ones.
+- **Unbound brain-to-plasma ratio**: leave-one-compound-out RMSE 0.231 log
+  units over 17 measured rat values, down from 0.265 for the passive-only
+  model that cross-validation rejected in favour of a structural
+  P-glycoprotein efflux term.
+- **Ring perception**: an exact minimal cycle basis for all 148 reference
+  structures — ring count equal to the circuit rank, no duplicated ring, and
+  no aromatic atom outside an aromatic ring. The previous shortest-path
+  heuristic failed all three on 38 of them, morphine's benzene ring among
+  them.
 - **Affinity models**: **compound-wise** cross-validation RMSE ≈ 1.3 pKi over
   ~490 measurements, with R² near zero on most 7–21 ligand panels. That is
   what a small, chemically diverse QSAR is worth, and the system reports it
@@ -135,7 +171,12 @@ Measured on this machine, not claimed:
   over 30 simulated minutes. This test found four real bugs that each looked
   exactly like a drug effect.
 - **Cost**: 0.7–4.2 ms per derivative evaluation; 2.3 (molecular) to 30
-  (integrated) evaluations per simulated second.
+  (integrated) evaluations per simulated second. One integrated run holds
+  about a gigabyte at its peak, so every sweep runs one simulation per
+  process: resident memory stays at one run's worth per worker, and a worker
+  killed from outside is reported as a failed simulation instead of hanging
+  the sweep — which a process pool does, since the dying child can hold the
+  lock the parent is reading.
 
 ## Four drug classes, four distinct signatures
 
@@ -143,19 +184,35 @@ Nothing below the molecular engine is told which compound was given. These are
 the extracellular transmitter pools after 15 simulated minutes, as fold change
 against a vehicle animal, at organ resolution:
 
-| | DA striatum | DA cortex | 5-HT | NE | ACh |
-|---|---|---|---|---|---|
-| amphetamine 2 mg/kg (substrate releaser) | 1.13 | **5.21** | 1.02 | **2.85** | 1.00 |
-| cocaine 10 mg/kg (broad uptake blocker) | **1.36** | 1.24 | **1.52** | 1.27 | 1.00 |
-| fluoxetine 10 mg/kg (selective uptake blocker) | 1.12 | 1.07 | **13.8** | 1.19 | 1.11 |
-| donepezil 3 mg/kg (cholinesterase inhibitor) | 1.00 | 1.00 | 1.00 | 1.00 | **1.41** |
+| | DA striatum | DA accumbens | DA cortex | 5-HT raphe | NE cortex | ACh striatum |
+|---|---|---|---|---|---|---|
+| amphetamine 2 mg/kg (substrate releaser) | 2.14 | 2.35 | **37.6** | 1.19 | **17.5** | 0.99 |
+| cocaine 10 mg/kg (broad uptake blocker) | **3.55** | **3.31** | 2.55 | **4.33** | 3.05 | 0.97 |
+| fluoxetine 10 mg/kg (selective uptake blocker) | 1.14 | 0.99 | 1.59 | **24.8** | 1.79 | 1.03 |
+| donepezil 3 mg/kg (cholinesterase inhibitor) | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | **1.71** |
 
 Four different routes produced these: reversal of the carrier, a rise in the
 apparent Michaelis constant of several carriers, the same at one carrier only,
-and removal of a clearance enzyme. Amphetamine's cortical dopamine rise is
-larger than its striatal one because cortical dopamine is cleared by the
-noradrenaline transporter, which it binds more tightly than the dopamine
-transporter — a consequence of the wiring, not an entry in a table.
+and removal of a clearance enzyme. The four signatures are distinct, and each
+one is a consequence of the wiring rather than an entry in a table — donepezil
+moves acetylcholine and nothing else; fluoxetine moves serotonin twenty-fold
+and dopamine not at all; cocaine moves all three monoamines together.
+
+**Two numbers in this table are wrong, and the reasons are known.** Amphetamine
+raises cortical dopamine 37-fold where the measured rise is single-digit, and
+its striatal rise, 2.1-fold, is smaller than cocaine's, which inverts the real
+pharmacology. The direction of the cortical asymmetry is right — cortical
+dopamine is cleared by the noradrenaline transporter, which amphetamine binds
+more tightly than the dopamine transporter — but the magnitude is not. A
+releaser's fold change goes as ``(Km + basal)/basal``, so it amplifies any
+error in a small basal concentration, and the cortical dopamine pool is the
+smallest in the model. The striatal shortfall is an exposure error instead:
+intrinsic clearance has no structural dependence, because nine rat clearance
+observations cannot support one — every candidate with a structural term
+generalised worse than an intercept alone — so amphetamine is over-cleared and
+reaches only 7% dopamine transporter occupancy. Both are
+[documented](docs/LIMITATIONS.md) rather than corrected by moving the releaser
+gain, which would be tuning a parameter against the endpoint it is scored on.
 
 ## How the stiffness was handled
 
@@ -350,11 +407,17 @@ rattus/
     state.py              addressable organism state vector
     engine.py             the subsystem contract
     orchestrator.py       multirate clock, invariants, coupling report
-  engines/                the sixteen subsystems
-  data/reference.py       targets, affinity prior, logP reference, efficacy
+    parallel.py           one process per simulation; a dead worker is a
+                          reported failure, never a hang
+  engines/                the fourteen subsystems
+  data/reference.py       targets, affinity prior, logP and base-pKa
+                          reference sets, efficacy
   data/literature/        the in vivo rat corpus and compound structures
   data/disposition_fit.json   fitted disposition, loaded at import
-tests/test_rattus.py
+tests/test_rattus.py        model invariants
+tests/test_twin.py          calibration, scorecard, sweep machinery
+tests/conftest.py           per-test memory reporting (RATTUS_TEST_RSS=1)
+scripts/run_suite.py        the suite in chunked processes, bounded peak
 docs/
 ```
 

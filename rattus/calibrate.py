@@ -47,7 +47,7 @@ from typing import Any, Callable, Sequence
 
 import numpy as np
 
-from .chem import Compound, fraction_ionised_base
+from .chem import Compound, fraction_ionised_base, pgp_efflux_score
 from .data.literature import CORPUS, Corpus
 from .data.literature.structures import STRUCTURES
 from .engines.molecular import MolecularEngine
@@ -94,8 +94,23 @@ class FitResult:
     loo_predictions: dict[str, float] = field(default_factory=dict)
     observed: dict[str, float] = field(default_factory=dict)
     dropped: dict[str, str] = field(default_factory=dict)
+    #: Observations kept as one-sided bounds rather than exact values, and why.
+    #: Separate from ``dropped`` because a censored row is still in the fit,
+    #: and calling it dropped would understate what the fit rests on.
+    bounds: dict[str, str] = field(default_factory=dict)
     scale: str = ""
     before_rmse: float | None = None
+    #: What was installed: the term list of the chosen relationship, or
+    #: "prior retained" when no candidate generalised better than the shipped
+    #: relationship.  Reported separately from ``scale`` because a test and a
+    #: reader both need to know *which* of the two happened without parsing
+    #: prose.
+    chosen: str = ""
+    #: Every candidate relationship that was tried, with its training and
+    #: cross-validated error and whether a coefficient came out with the wrong
+    #: physical sign.  Kept so a reader can see what the installed
+    #: relationship was chosen *over*, rather than only what won.
+    attempts: list[dict[str, Any]] = field(default_factory=list)
 
     def as_dict(self) -> dict:
         return asdict(self)
@@ -164,6 +179,135 @@ def _fit_subset(X: np.ndarray, y: np.ndarray, cols: Sequence[int],
     beta = _ols(Xs, y, ridge)
     loo = _loo(Xs, y, ridge)
     return beta, _rmse(Xs @ beta, y), _rmse(loo, y)
+
+
+def _fit_censored(X: np.ndarray, y: np.ndarray, lower: np.ndarray,
+                  cols: Sequence[int], ridge: float) -> np.ndarray:
+    """Least squares where some observations are lower bounds, not values.
+
+    ``lower`` is a boolean mask: those rows say only that the true value is at
+    least ``y``.  An exact observation contributes its squared residual as
+    usual; a bound contributes nothing while the prediction sits above it, and
+    a squared hinge once the prediction falls below it.  That is the standard
+    one-sided (Tobit-style) treatment of censoring, and it is the honest use
+    of a measurement that is real but not invertible.
+
+    The alternative, which this replaces for clearance, is to drop the
+    censored rows.  That is not neutral: for hepatic clearance the censored
+    compounds are precisely the fast-cleared ones, so dropping them selects a
+    slow-chemistry sample and biases the whole exposure scale low.
+    """
+    from scipy.optimize import least_squares
+
+    Xs = X[:, list(cols)]
+    exact = ~lower
+    reg = math.sqrt(max(ridge, 0.0))
+
+    def residuals(beta: np.ndarray) -> np.ndarray:
+        pred = Xs @ beta
+        r_exact = pred[exact] - y[exact]
+        r_bound = np.maximum(y[lower] - pred[lower], 0.0)
+        # the intercept is not regularised; it carries the scale
+        r_ridge = reg * beta[1:] if len(beta) > 1 else np.zeros(0)
+        return np.concatenate([r_exact, r_bound, r_ridge])
+
+    start = np.zeros(Xs.shape[1])
+    if exact.any():
+        start[0] = float(np.mean(y[exact]))
+    out = least_squares(residuals, start, method="trf")
+    return np.asarray(out.x, dtype=float)
+
+
+def _censored_rmse(pred: np.ndarray, y: np.ndarray,
+                   lower: np.ndarray) -> float:
+    """Error with bounds scored one-sidedly.
+
+    A bound that the prediction respects contributes zero -- it was never a
+    target, only a constraint -- and one it violates contributes the size of
+    the violation.  Reported alongside the count of each kind, because an
+    error averaged over mostly-satisfied bounds would look better than the
+    same model scored on exact values alone.
+    """
+    err = np.where(lower, np.maximum(y - pred, 0.0), pred - y)
+    return float(np.sqrt(float(np.mean(err ** 2)))) if len(err) else float("nan")
+
+
+def _loo_censored(X: np.ndarray, y: np.ndarray, lower: np.ndarray,
+                  cols: Sequence[int], ridge: float) -> np.ndarray:
+    """Leave-one-compound-out predictions under censoring.
+
+    No closed form here: the hinge makes the fit non-linear, so each fold is
+    refitted.  With nine observations that costs nothing, and it keeps the
+    reported error a genuine out-of-sample one.
+    """
+    preds = np.empty(len(y))
+    for i in range(len(y)):
+        keep = np.ones(len(y), dtype=bool)
+        keep[i] = False
+        beta = _fit_censored(X[keep], y[keep], lower[keep], cols, ridge)
+        preds[i] = float(X[i, list(cols)] @ beta)
+    return preds
+
+
+def select_model_censored(
+    X: np.ndarray,
+    y: np.ndarray,
+    lower: np.ndarray,
+    terms: Sequence[str],
+    *,
+    candidates: Sequence[Sequence[str]],
+    prior: dict[str, float],
+    signs: dict[str, int] | None = None,
+    ridge: float = 1e-2,
+) -> dict[str, Any]:
+    """``select_model`` with lower-bound observations, same four rules."""
+    signs = signs or {}
+    index = {t: i for i, t in enumerate(terms)}
+    prior_vec = np.array([prior.get(t, 0.0) for t in terms])
+    prior_rmse = _censored_rmse(X @ prior_vec, y, lower)
+
+    attempts: list[dict[str, Any]] = []
+    best: dict[str, Any] | None = None
+    for cand in candidates:
+        cols = [index[t] for t in cand]
+        beta = _fit_censored(X, y, lower, cols, ridge)
+        train = _censored_rmse(X[:, cols] @ beta, y, lower)
+        loo = _censored_rmse(_loo_censored(X, y, lower, cols, ridge), y, lower)
+        bad = [t for t, b in zip(cand, beta)
+               if t in signs and b * signs[t] < 0]
+        attempts.append({"terms": list(cand), "train_rmse": round(train, 4),
+                         "loo_rmse": round(loo, 4),
+                         "rejected_for_sign": bad})
+        if bad:
+            continue
+        if best is None or loo < best["loo_rmse"]:
+            best = {"terms": list(cand), "beta": beta, "train_rmse": train,
+                    "loo_rmse": loo}
+
+    if best is None or best["loo_rmse"] >= prior_rmse:
+        return {
+            "coefficients": {t: prior.get(t, 0.0) for t in terms},
+            "train_rmse": prior_rmse,
+            "loo_rmse": None if best is None else best["loo_rmse"],
+            "prior_rmse": prior_rmse,
+            "chosen": "prior retained",
+            "attempts": attempts,
+            "note": ("no fitted subset generalised better than the shipped "
+                     "relationship on this data, so the prior was kept"),
+        }
+
+    coeffs = {t: 0.0 for t in terms}
+    for t, b in zip(best["terms"], best["beta"]):
+        coeffs[t] = float(b)
+    return {
+        "coefficients": coeffs,
+        "train_rmse": best["train_rmse"],
+        "loo_rmse": best["loo_rmse"],
+        "prior_rmse": prior_rmse,
+        "chosen": " + ".join(best["terms"]),
+        "attempts": attempts,
+        "note": "",
+    }
 
 
 def select_model(
@@ -307,20 +451,20 @@ def fit_fu(corpus: Corpus) -> FitResult:
         dropped=dropped,
         scale="log10(fu/(1-fu)); " + "; ".join(notes),
         before_rmse=float(np.mean(priors)) if priors else None,
+        chosen="; ".join(notes),
     )
 
 
 _KPUU_TERMS = ("kpuu_icpt", "kpuu_tpsa", "kpuu_hbd", "kpuu_logp", "kpuu_ion",
-               "kpuu_hba", "kpuu_mw100")
+               "kpuu_hba", "kpuu_mw100", "kpuu_pgp")
 
 
 def _kpuu_features(c: Compound) -> list[float]:
     d = c.desc
-    f_ion = 0.0
-    if d.strongest_base_pka and d.strongest_base_pka > 8.5:
-        f_ion = fraction_ionised_base(d.strongest_base_pka, 7.4)
+    f_ion = (fraction_ionised_base(d.strongest_base_pka, 7.4)
+             if d.strongest_base_pka else 0.0)
     return [1.0, d.tpsa, float(d.hbd), min(c.logp, 4.0), f_ion,
-            float(d.hba), d.mw / 100.0]
+            float(d.hba), d.mw / 100.0, pgp_efflux_score(d)]
 
 
 def fit_kpuu(corpus: Corpus) -> FitResult:
@@ -354,11 +498,22 @@ def fit_kpuu(corpus: Corpus) -> FitResult:
             ["kpuu_icpt", "kpuu_tpsa", "kpuu_hbd", "kpuu_logp", "kpuu_mw100"],
             ["kpuu_icpt", "kpuu_tpsa", "kpuu_hbd", "kpuu_logp", "kpuu_ion",
              "kpuu_mw100"],
+            # the efflux-liability score, which is a mechanism rather than a
+            # descriptor: it enters on its own and alongside each passive
+            # subset, so cross-validation can say whether it adds anything the
+            # passive terms were not already carrying
+            ["kpuu_icpt", "kpuu_pgp"],
+            ["kpuu_icpt", "kpuu_tpsa", "kpuu_pgp"],
+            ["kpuu_icpt", "kpuu_tpsa", "kpuu_hbd", "kpuu_pgp"],
+            ["kpuu_icpt", "kpuu_tpsa", "kpuu_logp", "kpuu_pgp"],
+            ["kpuu_icpt", "kpuu_tpsa", "kpuu_hbd", "kpuu_logp", "kpuu_pgp"],
+            ["kpuu_icpt", "kpuu_tpsa", "kpuu_hbd", "kpuu_logp", "kpuu_ion",
+             "kpuu_pgp"],
             list(_KPUU_TERMS),
         ],
         prior={k: DISPOSITION_DEFAULTS[k] for k in _KPUU_TERMS},
         signs={"kpuu_tpsa": -1, "kpuu_hbd": -1, "kpuu_logp": +1,
-               "kpuu_ion": -1, "kpuu_mw100": -1},
+               "kpuu_ion": -1, "kpuu_mw100": -1, "kpuu_pgp": -1},
         ridge=0.02,
     )
     return FitResult(
@@ -369,6 +524,8 @@ def fit_kpuu(corpus: Corpus) -> FitResult:
         scale="log10(Kp,uu); " + sel["chosen"] + (
             f" ({sel['note']})" if sel["note"] else ""),
         before_rmse=sel["prior_rmse"],
+        chosen=sel["chosen"],
+        attempts=sel["attempts"],
     )
 
 
@@ -398,9 +555,8 @@ def fit_kp(corpus: Corpus, *, kpuu_coeffs: dict[str, float]) -> FitResult:
         neutral = (((nl_b + 0.3 * np_b) * pow_ + (w_b + 0.7 * np_b))
                    / max((nl_p + 0.3 * np_p) * pow_ + (w_p + 0.7 * np_p), 1e-9))
         disp = derive_disposition(c, bw_kg=_BW_KG)
-        fi = 0.0
-        if c.desc.strongest_base_pka and c.desc.strongest_base_pka > 7.0:
-            fi = fraction_ionised_base(c.desc.strongest_base_pka, 7.0)
+        fi = (fraction_ionised_base(c.desc.strongest_base_pka, 7.0)
+              if c.desc.strongest_base_pka else 0.0)
         kpuu = 10.0 ** float(np.dot(_kpuu_features(c),
                                     [kpuu_coeffs[k] for k in _KPUU_TERMS]))
         kpuu = min(max(kpuu, 5e-3), 1.5)
@@ -437,18 +593,36 @@ def fit_kp(corpus: Corpus, *, kpuu_coeffs: dict[str, float]) -> FitResult:
         scale="log10(Kp,brain,total) residual; " + sel["chosen"] + (
             f" ({sel['note']})" if sel["note"] else ""),
         before_rmse=sel["prior_rmse"],
+        chosen=sel["chosen"],
+        attempts=sel["attempts"],
     )
+
+
+#: Blood clearance at or above this fraction of hepatic blood flow is treated
+#: as flow-limited.  The same number is where the lower bound on intrinsic
+#: clearance is read off, so it is one constant rather than two.
+_FLOW_LIMIT_FRACTION = 0.92
 
 
 def fit_clint(corpus: Corpus, *, fu_coeffs: dict[str, float]) -> FitResult:
     """Fit intrinsic clearance by inverting the well-stirred liver.
 
     Each measured plasma clearance implies an intrinsic clearance, and that
-    inversion is where the information is.  It is also where observations get
-    discarded: a compound cleared at or above hepatic blood flow is
-    flow-limited, its measured clearance is the same number whatever its
-    metabolism is, and including it would require the regression to fit an
-    infinite intrinsic clearance.
+    inversion is where the information is.  A compound cleared at or above
+    hepatic blood flow is flow-limited: its measured clearance is the same
+    number whatever its metabolism is, so the inversion is singular and no
+    finite intrinsic clearance can be read off it.
+
+    Such a compound is **censored, not missing**.  Hepatic extraction is
+    monotone in intrinsic clearance, so a clearance at the flow limit says the
+    intrinsic clearance is at least the value that would produce the limiting
+    extraction -- a lower bound, which is real information.  Dropping those
+    rows instead, as this fit used to, is a selection effect with a direction:
+    the censored compounds are the fast-cleared ones, so what is left is a
+    slow-chemistry sample, and the fitted relationship that sets the whole
+    exposure scale comes out biased low.  Here they enter as bounds through
+    ``select_model_censored``, which scores a bound one-sidedly: nothing while
+    the prediction respects it, the size of the violation once it does not.
     """
     rows = corpus.select(endpoint="pk.clearance")
     cmps = _compounds([r.compound for r in rows])
@@ -456,6 +630,8 @@ def fit_clint(corpus: Corpus, *, fu_coeffs: dict[str, float]) -> FitResult:
                                       + Q_FRACTION["gut"])
     q_hep_ml_min_kg = q_hep * 60.0 / _BW_KG
     names, X, y, dropped = [], [], [], {}
+    censored: list[bool] = []
+    note: dict[str, str] = {}
     for r in rows:
         c = cmps.get(r.compound)
         if c is None:
@@ -471,12 +647,18 @@ def fit_clint(corpus: Corpus, *, fu_coeffs: dict[str, float]) -> FitResult:
                                    "information")
             continue
         cl_blood = cl_hep / max(disp.blood_plasma_ratio, 1e-6)
-        if cl_blood >= 0.92 * q_hep_ml_min_kg:
-            dropped[r.compound] = (
-                f"flow-limited: blood clearance {cl_blood:.0f} is at hepatic "
-                f"blood flow {q_hep_ml_min_kg:.0f} mL/min/kg, so the "
-                "well-stirred inversion is singular")
-            continue
+        censored_row = False
+        if cl_blood >= _FLOW_LIMIT_FRACTION * q_hep_ml_min_kg:
+            # Censor rather than discard: read the bound at the extraction
+            # ratio the flow limit corresponds to, which is the most that can
+            # be claimed from a measurement at or above hepatic blood flow.
+            censored_row = True
+            note[r.compound] = (
+                f"flow-limited: blood clearance {cl_blood:.0f} is at or above "
+                f"hepatic blood flow {q_hep_ml_min_kg:.0f} mL/min/kg, so the "
+                "well-stirred inversion is singular; entered as a lower bound "
+                "on intrinsic clearance rather than dropped")
+            cl_blood = _FLOW_LIMIT_FRACTION * q_hep_ml_min_kg
         # invert CL = Q*fu*CLint/(Q + fu*CLint)
         clint_b = q_hep_ml_min_kg * cl_blood / (q_hep_ml_min_kg - cl_blood)
         clint = clint_b / max(fu_b, 1e-6)                 # mL/min/kg
@@ -490,6 +672,7 @@ def fit_clint(corpus: Corpus, *, fu_coeffs: dict[str, float]) -> FitResult:
         X.append([1.0, c.logp, c.desc.tpsa])
         y.append(math.log10(clint_ul_min_mg))
         names.append(r.compound)
+        censored.append(censored_row)
     if len(y) < 4:
         return FitResult(name="clint",
                          coefficients={k: DISPOSITION_DEFAULTS[k] for k in
@@ -499,8 +682,9 @@ def fit_clint(corpus: Corpus, *, fu_coeffs: dict[str, float]) -> FitResult:
                          scale="log10(CLint uL/min/mg); too few usable "
                                "observations, priors retained")
     X_, y_ = np.array(X), np.array(y)
-    sel = select_model(
-        X_, y_, ["clint_icpt", "clint_logp", "clint_tpsa"],
+    cen = np.array(censored, dtype=bool)
+    sel = select_model_censored(
+        X_, y_, cen, ["clint_icpt", "clint_logp", "clint_tpsa"],
         candidates=[["clint_icpt"],
                     ["clint_icpt", "clint_logp"],
                     ["clint_icpt", "clint_logp", "clint_tpsa"]],
@@ -509,14 +693,20 @@ def fit_clint(corpus: Corpus, *, fu_coeffs: dict[str, float]) -> FitResult:
         signs={"clint_logp": +1, "clint_tpsa": -1},
         ridge=1e-2,
     )
+    n_exact = int((~cen).sum())
     return FitResult(
         name="clint", coefficients=sel["coefficients"],
         n=len(y_), train_rmse=sel["train_rmse"], loo_rmse=sel["loo_rmse"],
-        observed=dict(zip(names, y_.round(3).tolist())),
+        observed={(f"{n} (>=)" if c else n): v
+                  for n, v, c in zip(names, y_.round(3).tolist(), censored)},
         dropped=dropped,
-        scale="log10(CLint uL/min/mg); " + sel["chosen"] + (
-            f" ({sel['note']})" if sel["note"] else ""),
+        bounds=note,
+        scale=(f"log10(CLint uL/min/mg); {n_exact} exact + "
+               f"{len(y_) - n_exact} lower bounds; " + sel["chosen"] + (
+                   f" ({sel['note']})" if sel["note"] else "")),
         before_rmse=sel["prior_rmse"],
+        chosen=sel["chosen"],
+        attempts=sel["attempts"],
     )
 
 
@@ -580,6 +770,10 @@ class Calibration:
             if f.dropped:
                 L.append(f"{f.name}: dropped")
                 for k, v in sorted(f.dropped.items()):
+                    L.append(f"  {k}: {v}")
+            if f.bounds:
+                L.append(f"{f.name}: kept as lower bounds, not exact values")
+                for k, v in sorted(f.bounds.items()):
                     L.append(f"  {k}: {v}")
         L.append("")
         L.append("-" * 76)

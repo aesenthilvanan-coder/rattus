@@ -28,6 +28,7 @@ from ..chem import (
     Descriptors,
     fraction_neutral,
     make_compound,
+    monoamine_substrate_score,
     morgan_fingerprint,
     parse_smiles,
     descriptors as compute_descriptors,
@@ -465,7 +466,9 @@ class MolecularEngine(BaseEngine):
         floor = self.params.v("tau_similarity_floor")
         if not pairs:
             notes.append("no annotated efficacy data at this target")
-            return 0.0, 1.0, "binding_only_unknown_efficacy", 0.0, notes, Confidence.SPECULATIVE
+            rel = self._structural_releaser(cmp, target, notes)
+            return (0.0, 1.0, self._unknown_mechanism(target, rel), rel, notes,
+                    Confidence.SPECULATIVE)
         pairs.sort(key=lambda p: -p[0])
         top = pairs[:5]
         if top[0][0] < floor:
@@ -474,7 +477,9 @@ class MolecularEngine(BaseEngine):
                 f"{top[0][0]:.2f} Tanimoto away; efficacy not inferred"
             )
             # widest honest statement: unknown sign and magnitude
-            return 0.0, 1.5, "binding_only_unknown_efficacy", 0.0, notes, Confidence.SPECULATIVE
+            rel = self._structural_releaser(cmp, target, notes)
+            return (0.0, 1.5, self._unknown_mechanism(target, rel), rel, notes,
+                    Confidence.SPECULATIVE)
         w = np.array([max(p[0] - floor, 1e-6) ** 3 for p in top])
         w = w / w.sum()
         taus = np.array([p[1] for p in top])
@@ -493,6 +498,57 @@ class MolecularEngine(BaseEngine):
             f"(max similarity {top[0][0]:.2f})"
         )
         return tau, tau_sd, self._mechanism(target, tau, rel), rel, notes, conf
+
+    @staticmethod
+    def _unknown_mechanism(target: str, releaser: float) -> str:
+        """What to call an interaction whose efficacy could not be inferred.
+
+        The answer is almost always "we do not know", and the label says so
+        rather than defaulting to antagonist, because an unannotated chemotype
+        at a receptor could be anything and ``tau = 0`` is the midpoint of a
+        wide distribution rather than a conclusion.  A transporter is the one
+        exception: there the structural rule *does* reach a conclusion about
+        the mechanism -- translocated or not -- even though it says nothing
+        about intrinsic activity, so suppressing it would discard the only
+        thing that was actually established.
+        """
+        tg = ref.TARGETS.get(target)
+        if tg is not None and tg.transduction == "transporter":
+            return "releaser" if releaser > 0.3 else "uptake_blocker"
+        return "binding_only_unknown_efficacy"
+
+    @staticmethod
+    def _structural_releaser(cmp: Compound, target: str,
+                             notes: list[str]) -> float:
+        """Substrate status from structure, for a ligand similarity cannot place.
+
+        Reached only where the engine has no efficacy evidence at all at this
+        target.  The old behaviour there was to return zero releasing efficacy,
+        which is not an absence of a claim: it is the specific claim that the
+        molecule is a pure uptake blocker, and for a monoamine transporter that
+        is the difference between a small rise in extracellular transmitter and
+        a tenfold one.  Returning the structural score instead means a novel
+        arylalkylamine is predicted to reverse the carrier because of what it
+        is shaped like, which is the mechanism, rather than because something
+        similar to it was once annotated.
+
+        Only transporters are treated this way; at a receptor or a channel
+        there is no translocation to predict and the score is not consulted.
+        """
+        tg = ref.TARGETS.get(target)
+        if tg is None or tg.transduction != "transporter":
+            return 0.0
+        score = monoamine_substrate_score(cmp.mol, cmp.desc)
+        if score <= 0.05:
+            notes.append(
+                f"structure carries no monoamine transporter substrate motif, "
+                f"so {target} is treated as uptake blockade")
+            return 0.0
+        notes.append(
+            f"substrate motif recognised structurally (score {score:.2f}): "
+            f"predicted to be translocated by {target} and therefore to "
+            "reverse it, not merely occupy it")
+        return float(score)
 
     @staticmethod
     def _mechanism(target: str, tau: float, releaser: float) -> str:

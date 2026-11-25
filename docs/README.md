@@ -1,5 +1,11 @@
 # Documentation
 
+- [VISION.md](VISION.md) — what the project is trying to be: a mechanistic
+  reconstruction of the organism rather than a learned map from interventions
+  to reported outcomes, why that distinction decides behaviour on an unseen
+  compound, the three tiers of established / inferred / not-yet-reconstructed
+  knowledge, the single path a novel molecule takes through the organism, and
+  what would actually constitute replacement.
 - [ARCHITECTURE.md](ARCHITECTURE.md) — the state vector, the subsystem
   contract, information flow for one intervention, resolution levels, the
   reductions and the conditions under which each is valid, and how to add an

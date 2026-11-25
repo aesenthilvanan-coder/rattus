@@ -36,6 +36,13 @@ class Invariant:
     description: str = ""
 
 
+#: Most state-vector snapshots a single run will keep.  Four thousand points
+#: is finer than any plot resolves and, at 729 states, costs about 23 MB --
+#: two orders of magnitude below what an uncapped 20 Hz run over several
+#: simulated hours would hold.
+MAX_HISTORY_POINTS = 4000
+
+
 @dataclass
 class RunReport:
     t_end: float
@@ -47,6 +54,13 @@ class RunReport:
     wall_seconds: float = 0.0
     aborted_at: float | None = None
     abort_reason: str = ""
+    #: Recording rate actually used, which is the requested ``record_hz``
+    #: unless that rate would have stored more snapshots than
+    #: ``MAX_HISTORY_POINTS``; reported rather than applied silently, because
+    #: a reader comparing two runs needs to know their time resolution
+    #: differs.
+    effective_record_hz: float = 0.0
+    record_hz_reduced: bool = False
 
     def ok(self) -> bool:
         return self.solver_failures == 0 and not self.invariant_violations
@@ -226,7 +240,29 @@ class Orchestrator:
             self._sparsity if (self.use_sparsity
                                and self.solver in ("BDF", "Radau", "trf")) else None
         )
-        rec_dt = 1.0 / self.record_hz
+        # Passing the argument at all, even as None, makes SciPy warn that it
+        # has no effect for LSODA -- which is true, and is why it is omitted
+        # rather than silenced.  The default solver is LSODA, so this warning
+        # was being raised on every macro step of every run and then hidden by
+        # a blanket UserWarning filter in the test configuration.
+        sparsity_kw = {} if jac_sparsity is None else {
+            "jac_sparsity": jac_sparsity}
+        # Every snapshot is a copy of the *whole* state vector, so the history
+        # grows as duration x record_hz x n_states.  At the default 20 Hz, a
+        # six-hour run would store 432,000 copies of 729 doubles -- about
+        # 2.5 GB -- to produce a report that plots a few hundred points.  The
+        # rate is therefore capped by a point budget rather than trusted: a
+        # short run keeps the resolution it asked for, and a long one is
+        # thinned and says so in the report.
+        span = max(t_end - self.state.t, 1e-9)
+        rec_dt = max(1.0 / self.record_hz, span / MAX_HISTORY_POINTS)
+        report.effective_record_hz = 1.0 / rec_dt
+        report.record_hz_reduced = rec_dt > 1.0 / self.record_hz * (1.0 + 1e-9)
+        if report.record_hz_reduced:
+            self.ctx.note(
+                f"recording thinned from {self.record_hz:g} Hz to "
+                f"{report.effective_record_hz:.4g} Hz to keep the trajectory "
+                f"within {MAX_HISTORY_POINTS} snapshots of the state vector")
         next_record = self.state.t + rec_dt
         t = self.state.t
         events = self._event_times(t, t_end)
@@ -241,8 +277,20 @@ class Orchestrator:
                     method=self.solver,
                     rtol=self.rtol,
                     atol=atol,
-                    jac_sparsity=jac_sparsity,
                     dense_output=False,
+                    # Only the end of the interval is wanted, and asking for
+                    # only that is what keeps the run's memory bounded.  With
+                    # neither `t_eval` nor `dense_output`, SciPy still returns
+                    # every internal step it took: at 729 states and a stiff
+                    # interval that needs tens of thousands of steps, `sol.y`
+                    # alone reaches gigabytes, which is transient but real --
+                    # it was the largest single allocation in the package and
+                    # the reason a test could be killed by the out-of-memory
+                    # killer on a machine with other work on it.  The states
+                    # in between are already captured, at the rate the caller
+                    # asked for, by `state.snapshot()` below.
+                    t_eval=(t_next,),
+                    **sparsity_kw,
                 )
                 if not sol.success:
                     # One retry with a stiff implicit method and looser tolerance.
@@ -254,7 +302,11 @@ class Orchestrator:
                         method="Radau",
                         rtol=max(self.rtol * 10, 1e-4),
                         atol=atol * 10,
-                        jac_sparsity=jac_sparsity,
+                        t_eval=(t_next,),
+                        # the fallback is Radau, which does use it
+                        **({"jac_sparsity": self._sparsity}
+                           if self.use_sparsity and self._sparsity is not None
+                           else {}),
                     )
                 if sol.success:
                     self.state.y = np.ascontiguousarray(sol.y[:, -1])

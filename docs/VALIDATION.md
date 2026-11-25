@@ -42,6 +42,36 @@ at 5-HT1A with apparent confidence, purely from kernel decay towards the mean
 of the actives. It now returns its two real transporter interactions and
 reports nine targets as not assessable.
 
+### Where similarity cannot carry the answer, a rule can be scored instead
+
+The applicability gate is the honest response to a query outside the training
+chemistry, but at a transporter it used to leave a gap that was not honest.
+Declining to infer efficacy there returned a releasing efficacy of zero, which
+is not an absence of a claim: it is the claim that the molecule is a pure
+uptake blocker, and that is the difference between a modest rise in
+extracellular transmitter and a tenfold one. Substrate status is now decided
+by `chem.monoamine_substrate_score`, a recognition rule built from the
+published substrate pharmacophore and consulted only in that no-evidence case.
+
+Because none of its criteria is fitted to this package's releaser annotations,
+those annotations score it rather than train it:
+
+| | score |
+|---|---|
+| annotated releasers (amphetamine, methamphetamine) | 0.74-0.76 |
+| annotated pure blockers (11 compounds: cocaine, methylphenidate, the SSRIs, the tricyclics, bupropion, GBR-12909) | 0.00-0.04 |
+| substrates the annotations do not cover (MDMA, phentermine) | 0.53, 0.74 |
+| vetoed on mechanism (L-DOPA zwitterion, ketamine ring-bound amine) | 0.00 |
+
+The separation is complete, and the two vetoes are the informative part: both
+molecules satisfy every positive criterion and neither is translocated, one
+because a sodium-coupled carrier does not recognise a zwitterion and the other
+because an amine on a ring carbon cannot reach the extended conformation. A
+rule that needed them patched in by name would be a lookup table; both are
+stated as properties of the carrier and tested on the molecule that motivated
+them. The same discipline as the P-glycoprotein score: the recognition rule is
+unfitted, and only its consequence is allowed to be calibrated.
+
 ## External: blinded prospective protocol
 
 `ValidationEngine.predict` reads only the compound, dose, route and endpoint
@@ -135,13 +165,72 @@ Inside that boundary the fit is held to four rules:
   and a fit that violates one is rejected;
 - a fit that **generalises worse than the prior it would replace** is discarded
   and the prior kept;
-- flow-limited compounds are excluded from the clearance fit, and well-stirred
-  clearance cannot exceed hepatic blood flow.
+- an observation that cannot be inverted is **censored rather than discarded**:
+  a flow-limited clearance enters the fit as a lower bound on intrinsic
+  clearance, scored one-sidedly, because discarding it would select the sample
+  on the outcome. Well-stirred clearance still cannot exceed hepatic blood
+  flow.
+
+Where the four relationships stand on this corpus, in log units, as of the
+current calibration. "prior" is the shipped textbook relationship's error on
+the same data; "LOO" is the fitted relationship's error on compounds it never
+saw, and is the only column that says anything about a new molecule:
+
+| relationship | n | prior | fitted | LOO | installed |
+|---|---|---|---|---|---|
+| plasma free fraction | 14 | 0.666 | 0.529 | **0.596** | fit |
+| Kp,uu brain | 17 | 0.364 | 0.181 | **0.231** | fit, including the efflux term |
+| Kp,brain,total | 9 | **0.383** | 0.383 | 0.496 | prior retained |
+| hepatic CLint | 9 (4 exact + 5 bounds) | 1.313 | 0.911 | **1.025** | fit |
+
+Two things in that table are worth reading carefully rather than quickly.
+
+**Kp,brain,total keeps its prior.** The fitted scale generalised worse than
+the Poulin-Theil theory it would have replaced (0.496 against 0.383), so the
+rule discarded it. Before the pKa correction the same fit *was* installed,
+with a scale factor of 2.9; correcting the ionisation made the theory good
+enough that a free scale factor stopped earning its place. For this row the
+honest error of the installed relationship is the prior's 0.383, and it has no
+free parameters for the data to flatter, while the LOO column reports the
+rejected fit.
+
+**The CLint row's error is large because the row is now honest.** Five of the
+nine measured clearances are at or above hepatic blood flow, so the
+well-stirred inversion is singular for them. They enter as one-sided lower
+bounds on intrinsic clearance rather than being dropped, and the error above
+is scored across all nine with bounds counted one-sidedly. The previous
+version of this fit excluded them and reported 0.328 over four compounds,
+which looked five times better and was measured on a sample selected by the
+outcome: the excluded compounds were precisely the fast-cleared ones. Scored
+where it can be scored without censoring — predicted against measured
+*clearance*, leave-one-compound-out, all nine compounds — censoring cuts RMSE
+from 0.63 to 0.34 log units and the bias from −0.45 (a 2.8-fold systematic
+under-prediction) to −0.08.
+
+What censoring does not buy is a *structural* clearance model. Every candidate
+carrying lipophilicity, or lipophilicity and polar surface area, generalised
+worse than an intercept alone, so selection kept the intercept and every
+compound is assigned the same intrinsic clearance. The selection is correct
+and the resulting model does not discriminate between molecules, which is the
+one case in this package where winning on held-out error is not enough to call
+a fit useful; it is reported as degenerate rather than quoted as a success. See
+the clearance entry in [LIMITATIONS.md](LIMITATIONS.md).
 
 The provenance of whichever relationship is in force travels into the parameter
 audit and into every report. `rattus describe` states whether disposition came
 from the textbook priors or from a fit, against how many observations, and at
 what cross-validated error.
+
+## What is not simulated, and is still reported
+
+An endpoint the organism has no mechanism for is reported as out of scope with
+the reason, and no simulation is run for it. Nociception is the clearest case:
+there are no primary afferents, no dorsal horn and no descending modulation,
+so no analgesia endpoint can be derived however long the animal is simulated.
+The corpus keeps its 67 nociception rows, `rattus twin` lists them as scope
+gaps, and the planner schedules nothing for the groups that contain only
+those. Skipping the work must not mean skipping the admission, so both halves
+are asserted in the suite.
 
 ## The replacement register
 
@@ -197,6 +286,7 @@ python -m rattus twin --domains pk --compounds haloperidol
 python -m rattus calibrate --dry-run            # fit disposition, write nothing
 python tests/test_rattus.py                     # invariants and mechanism tests
 python -m pytest tests -q                       # the above plus corpus/twin tests
+python scripts/run_suite.py                     # same, in bounded-memory chunks
 ```
 
 A reference case CSV needs: `compound,smiles,dose_mg_per_kg,route,

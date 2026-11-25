@@ -604,5 +604,56 @@ RELEASER_PRIOR: dict[str, dict[str, float]] = {
 }
 
 
+#: Experimental pKa of the strongest basic centre, for *checking* the
+#: rule-based pKa prediction rather than for fitting it.
+#:
+#: These are literature-consensus values for well-characterised drugs
+#: (``Evidence.NOMINAL`` in the sense used throughout this package: a
+#: consensus figure, not a primary source).  They exist so the pKa model can
+#: be scored, and nothing in the prediction path is fitted to them: the
+#: substituent increments in ``chem._INDUCTIVE_BETA`` come from the published
+#: rule-based scheme instead.  Fitting them here and scoring them here would
+#: make the error meaningless, and pKa feeds logD, the free fraction and every
+#: partition coefficient, so that error has to stay honest.
+#:
+#: Caffeine is in the table because it is the model's worst case and dropping
+#: it would flatter the summary: its basic centre is an imidazole nitrogen
+#: cross-conjugated to two amide carbonyls, which the attenuated-increment
+#: scheme under-corrects by several log units.
+PKA_BASE_REFERENCE: dict[str, float] = {
+    "amphetamine": 9.9,
+    "amisulpride": 9.1,
+    "atenolol": 9.6,
+    "caffeine": 0.6,
+    "clozapine": 7.6,
+    "cocaine": 8.6,
+    "diazepam": 3.4,
+    "donepezil": 8.9,
+    "fluoxetine": 9.8,
+    "haloperidol": 8.3,
+    "ketamine": 7.5,
+    "loperamide": 8.6,
+    "morphine": 8.2,
+    "nicotine": 8.0,
+    "olanzapine": 7.4,
+    "quetiapine": 6.8,
+    "risperidone": 8.2,
+    "sulpiride": 9.0,
+}
+
+#: Simple amines with no drug-like substitution, which anchor the parent
+#: classes the increments are applied to.  A scheme that gets these wrong is
+#: wrong at the root rather than at the correction.
+PKA_BASE_ANCHORS: dict[str, tuple[str, float]] = {
+    "ethylamine": ("CCN", 10.7),
+    "diethylamine": ("CCNCC", 10.8),
+    "triethylamine": ("CCN(CC)CC", 10.7),
+    "benzylamine": ("NCc1ccccc1", 9.3),
+    "2-aminoethanol": ("NCCO", 9.5),
+    "aniline": ("Nc1ccccc1", 4.6),
+    "pyridine": ("c1ccncc1", 5.2),
+}
+
+
 # The extended panel is merged last, once every primary table above exists.
 _merge_panel()

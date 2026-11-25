@@ -1,6 +1,6 @@
 """The assembled organism, and the experiment that runs on it.
 
-One object owns the whole stack: identity, the sixteen-subsystem engine set,
+One object owns the whole stack: identity, the fourteen-subsystem engine set,
 the shared state, the clock, the causal trace and the parameter audit.  A
 researcher registers an intervention and runs it; nothing below this level
 needs to be coordinated by hand.
@@ -567,6 +567,8 @@ class VirtualRat:
                     report.aborted_at if report.aborted_at is not None
                     else config.duration_s, 1),
                 "aborted": report.aborted_at is not None,
+                "record_hz": round(report.effective_record_hz, 6),
+                "record_hz_thinned": report.record_hz_reduced,
                 "parameters_perturbed": config.perturb_parameters,
             },
             audit_summary={
@@ -608,10 +610,24 @@ class VirtualRat:
                     "confidence": "low",
                 })
             if prov.get("Kp_uu_brain", "").startswith("derived"):
+                disp = h["disposition"]
+                er = getattr(disp, "efflux_ratio_brain", 1.0)
+                if er >= 1.05:
+                    reason = (
+                        f"predicted from physicochemistry, then divided by a "
+                        f"{er:.1f}-fold efflux ratio attributed to "
+                        "P-glycoprotein from a structural liability score. "
+                        "The score is a published rule rather than a fitted "
+                        "one, but whether this molecule is a substrate at all "
+                        "is a prediction; a measured Kp,uu replaces it")
+                else:
+                    reason = ("predicted from physicochemistry by the passive "
+                              "model; no efflux liability was attributed, and "
+                              "an unrecognised transporter substrate would be "
+                              "over-predicted")
                 out.append({
                     "step": "unbound brain-to-plasma ratio",
-                    "reason": "predicted from physicochemistry; active efflux is "
-                              "not structurally recognised",
+                    "reason": reason,
                     "confidence": "low",
                 })
         for s in trace.steps:

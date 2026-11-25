@@ -24,4 +24,11 @@ include = ["rattus*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-filterwarnings = ["ignore::UserWarning"]
+# Warnings are errors, with no blanket exemption.  This used to be
+# `ignore::UserWarning`, which was hiding a SciPy warning the solver raised on
+# every macro step of every run (a Jacobian sparsity pattern passed to LSODA,
+# which ignores it) -- and would equally have hidden any warning a real defect
+# raised.  The argument is no longer passed when it has no effect, so nothing
+# needs silencing; if a dependency starts warning, the fix is the call site or
+# a narrow entry here naming the message, not a category-wide ignore.
+filterwarnings = ["error"]

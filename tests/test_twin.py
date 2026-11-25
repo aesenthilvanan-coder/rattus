@@ -240,11 +240,19 @@ def test_planning_merges_resolutions_upwards_and_covers_the_corpus():
     requests, in_scope = twin.plan(CORPUS)
     keys = {(r.compound, r.dose_mg_kg, r.route) for r in requests}
     assert len(keys) == len(requests), "one simulation per dose group"
-    # an observation needing the arena pulls its whole group to integrated
+    # An observation needing the arena pulls its whole group to integrated --
+    # but only an observation that can actually be scored.  A domain no reader
+    # can score must not raise the cost of the group it happens to share a
+    # dose with: a morphine dose measured for both plasma concentration and
+    # analgesia needs the molecular engine for the first, and the second
+    # cannot be scored at any resolution, so pulling the group up to the
+    # integrated organism would buy nothing at several times the price.
     for r in requests:
         group = [o for o in in_scope
                  if (o.compound, o.dose_mg_kg, o.route)
-                 == (r.compound, r.dose_mg_kg, r.route)]
+                 == (r.compound, r.dose_mg_kg, r.route)
+                 and o.domain not in twin.UNREPRESENTED_DOMAINS]
+        assert group, f"{r.key()} was planned for nothing scoreable"
         need = max(twin._RESOLUTION_RANK[twin.DOMAIN_RESOLUTION[o.domain]]
                    for o in group)
         assert twin._RESOLUTION_RANK[r.resolution] == need
@@ -462,7 +470,13 @@ def test_only_disposition_coefficients_are_fittable():
 
 def test_calibration_never_generalises_worse_than_the_prior():
     """A fit is installed only if it beats the shipped relationship on data it
-    did not see.  Otherwise the prior is kept and the attempt is reported."""
+    did not see.  Otherwise the prior is kept and the attempt is reported.
+
+    Both branches have to be checked, and the second is the one that catches a
+    real failure: when a fit is rejected, ``loo_rmse`` still reports the
+    *rejected* candidate's error, so reading that column alone would say the
+    model is worse than its prior when in fact the prior is what is installed.
+    """
     from rattus.calibrate import calibrate
 
     cal = calibrate()
@@ -470,6 +484,17 @@ def test_calibration_never_generalises_worse_than_the_prior():
         if fit.loo_rmse is None or fit.before_rmse is None:
             continue
         if math.isnan(fit.train_rmse):
+            continue
+        if "prior retained" in fit.chosen:
+            # the fit lost, so nothing of it may have reached the coefficients
+            assert fit.loo_rmse > fit.before_rmse, (
+                f"{fit.name}: the prior was retained although the fit "
+                "generalised better, which is backwards")
+            from rattus.engines.pharmacokinetics import DISPOSITION_DEFAULTS
+
+            for term, value in fit.coefficients.items():
+                assert value == pytest.approx(DISPOSITION_DEFAULTS[term]), (
+                    f"{fit.name}: prior retained but {term} was changed")
             continue
         assert fit.loo_rmse <= fit.before_rmse + 1e-9, (
             f"{fit.name}: cross-validated error {fit.loo_rmse:.3f} is worse "
@@ -488,6 +513,7 @@ def test_calibration_respects_physically_determined_signs():
     assert c["kpuu_hbd"] <= 0.0
     assert c["kpuu_logp"] >= 0.0
     assert c["kpuu_ion"] <= 0.0         # a permanent charge cannot help
+    assert c["kpuu_pgp"] <= 0.0         # efflux cannot raise brain exposure
     assert c["fu_slope_base"] >= 0.0    # binding rises with lipophilicity
     assert c["fu_slope_acid"] >= 0.0
     assert c["clint_logp"] >= 0.0
@@ -509,14 +535,381 @@ def test_calibration_is_idempotent():
     assert a == b
 
 
-def test_flow_limited_compounds_are_excluded_from_the_clearance_fit():
-    """A compound cleared at hepatic blood flow carries no information about
-    its intrinsic clearance, and the well-stirred inversion is singular there."""
+def test_flow_limited_compounds_are_censored_not_dropped():
+    """A compound cleared at hepatic blood flow cannot have its intrinsic
+    clearance read off -- the well-stirred inversion is singular there -- but
+    it does bound it from below, and that bound is information.
+
+    Dropping those rows is a selection effect with a direction: they are the
+    fast-cleared compounds, so what remains is a slow-chemistry sample and the
+    relationship that sets the whole exposure scale comes out biased low.
+    """
     from rattus.calibrate import calibrate
 
     clint = next(f for f in calibrate().fits if f.name == "clint")
-    assert clint.dropped, "no compound was excluded, which cannot be right"
-    assert any("flow-limited" in r for r in clint.dropped.values())
+    assert clint.bounds, "no compound was censored, which cannot be right"
+    assert any("flow-limited" in r for r in clint.bounds.values())
+    # censored rows are still in the fit
+    assert clint.n >= len(clint.bounds) + 2
+    assert not any("flow-limited" in r for r in clint.dropped.values()), (
+        "a flow-limited compound was dropped rather than censored")
+
+
+def test_censoring_the_clearance_fit_beats_dropping_out_of_sample():
+    """The comparison that justifies the censored fit, in the units that
+    matter.
+
+    Intrinsic clearance is latent; measured clearance is the endpoint, and it
+    saturates at hepatic blood flow, so over-predicting the intrinsic
+    clearance of a fast compound costs almost nothing while under-predicting
+    it costs the whole error.  Both rules are scored the same way:
+    leave-one-compound-out, converted back through the well-stirred liver, and
+    compared against all nine measured clearances -- not against the four the
+    dropping rule selected for itself.
+    """
+    import math
+
+    import numpy as np
+
+    from rattus.calibrate import (
+        DISPOSITION_DEFAULTS,
+        _BW_KG,
+        _FLOW_LIMIT_FRACTION,
+        _compounds,
+        _fit_censored,
+        _ols,
+        _predicted_fu,
+        fit_fu,
+    )
+    from rattus.engines.pharmacokinetics import (
+        Q_FRACTION,
+        cardiac_output,
+        derive_disposition,
+    )
+
+    fu_coeffs = {**DISPOSITION_DEFAULTS, **fit_fu(CORPUS).coefficients}
+    q_ml = (cardiac_output(_BW_KG)
+            * (Q_FRACTION["liver_arterial"] + Q_FRACTION["gut"])
+            * 60.0 / _BW_KG)
+    rows = CORPUS.select(endpoint="pk.clearance")
+    cm = _compounds([r.compound for r in rows])
+
+    recs = []
+    for r in rows:
+        c = cm.get(r.compound)
+        if c is None:
+            continue
+        disp = derive_disposition(c, bw_kg=_BW_KG)
+        bp = max(disp.blood_plasma_ratio, 1e-6)
+        fu_b = _predicted_fu(c, fu_coeffs) / bp
+        cl_ren = disp.cl_renal * 60.0 / _BW_KG
+        cl_hep = r.value - cl_ren
+        if cl_hep <= 0:
+            continue
+        cl_blood = cl_hep / bp
+        cens = cl_blood >= _FLOW_LIMIT_FRACTION * q_ml
+        cb = min(cl_blood, _FLOW_LIMIT_FRACTION * q_ml)
+        clint = (q_ml * cb / (q_ml - cb)) / max(fu_b, 1e-6)
+        mg = 45.0 * 0.0366 * _BW_KG * 1000.0
+        recs.append(dict(x=[1.0, c.logp, c.desc.tpsa],
+                         y=math.log10(clint * _BW_KG * 1000.0 / mg),
+                         cens=cens, cl=r.value, fu_b=fu_b, bp=bp,
+                         ren=cl_ren, mg=mg))
+
+    assert len(recs) >= 9 and sum(t["cens"] for t in recs) >= 4
+    X = np.array([t["x"] for t in recs])
+    y = np.array([t["y"] for t in recs])
+    cen = np.array([t["cens"] for t in recs], dtype=bool)
+
+    def predicted_cl(t, log_clint):
+        clint_b = (10 ** log_clint) * t["mg"] / (_BW_KG * 1000.0) * t["fu_b"]
+        return q_ml * clint_b / (q_ml + clint_b) * t["bp"] + t["ren"]
+
+    err = {}
+    for rule in ("drop", "censor"):
+        e = []
+        for i in range(len(recs)):
+            keep = np.ones(len(recs), dtype=bool)
+            keep[i] = False
+            if rule == "drop":
+                m = keep & ~cen
+                beta = _ols(X[m][:, [0]], y[m], 1e-2)
+            else:
+                beta = _fit_censored(X[keep], y[keep], cen[keep], [0], 1e-2)
+            pred = predicted_cl(recs[i], float(X[i, [0]] @ beta))
+            e.append(math.log10(pred / recs[i]["cl"]))
+        e = np.array(e)
+        err[rule] = (float(np.sqrt((e ** 2).mean())), float(e.mean()))
+
+    assert err["censor"][0] < err["drop"][0], err
+    assert abs(err["censor"][1]) < abs(err["drop"][1]), err
+    # and the bias has to be small in absolute terms, not merely smaller
+    assert abs(err["censor"][1]) < 0.2, err
+
+
+# ---------------------------------------------------------------------------
+# active efflux
+# ---------------------------------------------------------------------------
+
+
+def test_efflux_liability_separates_substrates_from_non_substrates():
+    """The recognition rule has to work before the coefficient means anything.
+
+    These assignments are from the transporter literature, not from the rat
+    Kp,uu values the term is scored against: loperamide, risperidone and
+    amisulpride are established P-glycoprotein substrates, and amphetamine,
+    ketamine, caffeine and diazepam are not.  If the rule cannot tell those
+    two groups apart then a fitted coefficient on it is fitting noise, and no
+    cross-validated improvement would make it a mechanism.
+    """
+    from rattus.calibrate import _compounds
+    from rattus.chem import pgp_efflux_score
+
+    substrates = ("loperamide", "risperidone", "amisulpride")
+    non_substrates = ("amphetamine", "ketamine", "caffeine", "diazepam")
+    cm = _compounds(list(substrates + non_substrates))
+    score = {n: pgp_efflux_score(c.desc) for n, c in cm.items()}
+    assert set(score) == set(substrates + non_substrates), "missing structures"
+    assert min(score[n] for n in substrates) > max(
+        score[n] for n in non_substrates), score
+
+
+def test_efflux_recognition_rule_holds_no_per_compound_knowledge():
+    """A table of compound names would be memorisation wearing a mechanism's
+    clothes: it would score perfectly here and predict nothing for a molecule
+    that has never been measured, which is the only case the model is for."""
+    import inspect
+
+    from rattus import chem
+
+    src = inspect.getsource(chem.pgp_efflux_score)
+    for name in ("loperamide", "risperidone", "quetiapine", "amisulpride",
+                 "sulpiride", "verapamil", "digoxin"):
+        assert name not in src.lower(), f"{name} is named in the rule"
+    assert "kp_uu" not in src and "kpuu" not in src.split('"""')[-1]
+
+
+def test_no_structure_to_property_rule_names_any_corpus_compound():
+    """The whole structure-to-property layer, against the whole corpus.
+
+    The test above checks one rule against a hand-written list of names, which
+    is the weaker form of the same argument: it can only catch the compounds
+    somebody thought to list, in the function somebody thought to check.  This
+    checks every executable string in ``rattus.chem`` -- the module that turns
+    a SMILES into descriptors, ionisation constants, lipophilicity and an
+    efflux score -- against every compound in the in vivo corpus.  If any of
+    them appears, some molecule is getting its physical chemistry looked up
+    instead of computed, and the held-out numbers for that molecule mean
+    nothing.
+
+    Docstrings are exempt and deliberately so: naming morphine as the
+    structure whose benzene ring the old ring perception lost is how the next
+    reader understands why the algorithm is what it is.  A name in a docstring
+    cannot change a result; one in a string constant can.
+    """
+    import ast
+    import inspect
+
+    from rattus import chem
+    from rattus.data.literature import CORPUS
+
+    names = {c.lower() for c in CORPUS.compounds()} - {"vehicle"}
+    assert len(names) > 50, "corpus looks empty, so this test proves nothing"
+
+    tree = ast.parse(inspect.getsource(chem))
+    docstrings = set()
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef,
+                             ast.AsyncFunctionDef)):
+            doc = ast.get_docstring(node, clean=False)
+            if doc is not None:
+                docstrings.add(doc)
+
+    for node in ast.walk(tree):
+        if (isinstance(node, ast.Constant) and isinstance(node.value, str)
+                and node.value not in docstrings):
+            assert node.value.lower() not in names, (
+                f"chem.py line {node.lineno} branches on the compound "
+                f"{node.value!r}")
+
+
+def test_substrate_recognition_separates_releasers_from_blockers():
+    """The rule is scored against annotations it was not built from.
+
+    ``chem.monoamine_substrate_score`` decides whether a molecule is carried
+    through a monoamine transporter -- and therefore reverses it and releases
+    transmitter -- or merely occupies it.  Its criteria come from the published
+    substrate pharmacophore, so ``RELEASER_PRIOR`` is a test set here rather
+    than a training set, and the separation has to be complete: a blocker
+    mistaken for a substrate would raise predicted dopamine roughly tenfold.
+    """
+    from rattus.chem import descriptors, monoamine_substrate_score, parse_smiles
+    from rattus.data import reference as ref
+    from rattus.data.literature.structures import STRUCTURES
+
+    def score(name: str) -> float:
+        mol = parse_smiles(STRUCTURES[name])
+        return monoamine_substrate_score(mol, descriptors(mol))
+
+    annotated_releasers, annotated_blockers = [], []
+    for name, per_target in ref.RELEASER_PRIOR.items():
+        if name not in STRUCTURES:
+            continue
+        (annotated_releasers if max(per_target.values()) > 0.3
+         else annotated_blockers).append(name)
+    assert annotated_releasers and len(annotated_blockers) >= 8
+
+    lo = min(score(n) for n in annotated_releasers)
+    hi = max(score(n) for n in annotated_blockers)
+    assert lo > 0.4, f"a known releaser scores only {lo:.2f}"
+    assert hi < 0.1, f"a known blocker scores {hi:.2f}"
+
+    # Two molecules the annotations say nothing about, where the rule is
+    # therefore doing the work it exists for rather than agreeing with a table.
+    assert score("MDMA") > 0.4, "MDMA is a substrate releaser"
+    assert score("phentermine") > 0.4, "phentermine is a substrate releaser"
+
+
+def test_substrate_recognition_vetoes_are_mechanistic_not_cosmetic():
+    """The two vetoes, each on the molecule that motivated it.
+
+    L-DOPA satisfies every positive criterion -- small, flexible, a primary
+    amine two bonds from an aromatic ring -- and is not released by reverse
+    transport, because its carboxylate leaves it with no net positive charge
+    for a sodium-coupled carrier to recognise.  Ketamine is small and carries a
+    secondary amine, but that amine sits on a ring carbon and so cannot reach
+    the extended conformation translocation needs.  Without these the rule
+    would predict amphetamine-like dopamine release for both.
+    """
+    from rattus.chem import descriptors, monoamine_substrate_score, parse_smiles
+    from rattus.data.literature.structures import STRUCTURES
+
+    for name in ("L-DOPA", "ketamine"):
+        mol = parse_smiles(STRUCTURES[name])
+        assert monoamine_substrate_score(mol, descriptors(mol)) == 0.0, name
+
+
+def test_structural_substrate_rule_only_fires_without_better_evidence():
+    """It must not override an annotated or similarity-inferred efficacy.
+
+    The rule is a floor on what the engine can say about a molecule it has no
+    evidence for, not a competitor to the evidence.  Amphetamine is annotated
+    at the dopamine transporter, so its releasing efficacy has to stay at the
+    annotated value and not fall back to the structural score, which is lower.
+    """
+    from rattus.calibrate import _compounds
+    from rattus.data import reference as ref
+    from rattus.engines.molecular import MolecularEngine
+
+    eng = MolecularEngine()
+    cmp = _compounds(["amphetamine"])["amphetamine"]
+    dat = [i for i in eng.profile(cmp) if i.target == "DAT"]
+    assert dat, "amphetamine should reach DAT"
+    assert dat[0].releaser_efficacy == ref.RELEASER_PRIOR["amphetamine"]["DAT"]
+    assert dat[0].mechanism == "releaser"
+
+
+def test_structural_substrate_rule_never_fires_away_from_transporters():
+    """A receptor has nothing to translocate, so the score is not consulted.
+
+    Amphetamine scores high on the substrate rule and also binds trace-amine
+    and adrenergic receptors; a releasing efficacy attached to one of those
+    would be meaningless, and the receptor engine reads that field.
+    """
+    from rattus.calibrate import _compounds
+    from rattus.data import reference as ref
+    from rattus.engines.molecular import MolecularEngine
+
+    eng = MolecularEngine()
+    for name in ("amphetamine", "phentermine"):
+        cmp = _compounds([name])[name]
+        for i in eng.profile(cmp):
+            tgt = ref.TARGETS.get(i.target)
+            if tgt is not None and tgt.transduction != "transporter":
+                assert i.releaser_efficacy == 0.0, (
+                    f"{name} was given releasing efficacy at {i.target}, "
+                    f"which is a {tgt.transduction}")
+
+
+def test_efflux_can_only_lower_unbound_brain_exposure():
+    from rattus.calibrate import _compounds
+    from rattus.chem import efflux_ratio
+    from rattus.engines.pharmacokinetics import derive_disposition
+
+    cm = _compounds(["loperamide", "risperidone", "amphetamine", "caffeine"])
+    for name, c in cm.items():
+        d = derive_disposition(c)
+        assert d.efflux_ratio_brain >= 1.0 - 1e-12, name
+        assert d.kp_uu_brain <= d.kp_uu_brain_passive + 1e-12, name
+        # a positive coefficient would mean active uptake into brain, which
+        # this score is not evidence for, and is clamped rather than obeyed
+        assert efflux_ratio(c.desc, +1.0) == pytest.approx(1.0)
+
+
+def test_a_measured_kpuu_overrides_the_efflux_model_entirely():
+    """A measurement already contains whatever the transporter did."""
+    from rattus.calibrate import _compounds
+    from rattus.engines.pharmacokinetics import derive_disposition
+
+    c = _compounds(["loperamide"])["loperamide"]
+    d = derive_disposition(c, measured_kp_uu=0.12)
+    assert d.kp_uu_brain == pytest.approx(0.12)
+    assert d.efflux_ratio_brain == pytest.approx(1.0)
+    assert d.provenance["Kp_uu_brain"] == "measured"
+
+
+def test_efflux_term_is_installed_only_if_it_beats_the_passive_model():
+    """The term is in the candidate set, not in the model by assumption.
+
+    Selection is by leave-one-compound-out error, so this asserts the thing
+    that actually matters: on compounds it did not see, the model with the
+    mechanism is no worse than the best model without it.  If a future corpus
+    makes that false, the selection drops the term and this test still passes.
+    """
+    from rattus.calibrate import calibrate
+
+    kpuu = next(f for f in calibrate().fits if f.name == "kpuu")
+    attempts = kpuu.attempts
+    assert attempts, "no model selection was recorded"
+
+    def best(with_pgp: bool) -> float:
+        xs = [a["loo_rmse"] for a in attempts
+              if (("kpuu_pgp" in a["terms"]) == with_pgp)
+              and not a["rejected_for_sign"]]
+        return min(xs) if xs else float("inf")
+
+    if "kpuu_pgp" in kpuu.scale:
+        assert kpuu.coefficients["kpuu_pgp"] < 0.0
+        assert best(True) <= best(False) + 1e-12
+    else:
+        assert kpuu.coefficients["kpuu_pgp"] == 0.0
+
+
+def test_a_calibration_file_predating_the_efflux_term_still_loads(tmp_path):
+    """The prior for a new coefficient switches its mechanism off, so an older
+    fit file remains usable and reproduces exactly what it did before.  The
+    audit has to say the mechanism is off, rather than let the file's "fitted"
+    label cover a coefficient the file never contained."""
+    import json
+
+    from rattus.engines.pharmacokinetics import (
+        DISPOSITION_DEFAULTS,
+        DISPOSITION_SOURCE,
+        load_fitted,
+        reset_coefficients,
+    )
+
+    old = {k: v for k, v in DISPOSITION_DEFAULTS.items() if k != "kpuu_pgp"}
+    old["kp_scale"] = 2.5
+    p = tmp_path / "old_fit.json"
+    p.write_text(json.dumps({"coefficients": old, "dataset": "an older fit"}))
+    try:
+        coeffs = load_fitted(p)
+        assert coeffs["kp_scale"] == pytest.approx(2.5)
+        assert coeffs["kpuu_pgp"] == 0.0
+        assert "kpuu_pgp" in DISPOSITION_SOURCE["origin"]
+    finally:
+        reset_coefficients()
 
 
 def test_a_partial_calibration_file_is_refused(tmp_path):
@@ -589,5 +982,222 @@ def test_scorecard_reports_scope_gaps_rather_than_hiding_them(tmp_path):
     assert gaps and all(len(reason) > 30 for _, _, reason in gaps)
 
 
+def test_nothing_is_simulated_for_an_endpoint_no_reader_can_score():
+    """An endpoint the organism has no mechanism for must not cost a
+    simulation.
+
+    Nociception is the case: there are no primary afferents, no dorsal horn
+    and no descending modulation, so the reader refuses every row whatever the
+    simulation says.  The planner used to schedule the runs anyway -- four
+    full integrated-resolution morphine animals, computed and then discarded,
+    which in a whole-corpus sweep is an hour spent producing nothing.  The
+    rows still have to be *reported* as out of scope, which is the second
+    assertion: skipping the work must not mean skipping the admission.
+    """
+    requests, in_scope = twin.plan(CORPUS, domains=["nociception"])
+    assert not requests, [r.key() for r in requests[:3]]
+    assert len(in_scope) > 10
+
+    card = twin.run_scorecard(domains=["nociception"], workers=1,
+                              wall_budget_s=30.0)
+    h = card.headline()
+    assert h["simulations"] == 0
+    assert h["scored"] == 0
+    assert h["failed"] == 0, "an unscoreable row must not read as a failure"
+    assert h["out_of_scope"] == len(in_scope)
+    assert all("nociceptive pathway" in reason
+               for _, _, reason in card.scope_gaps())
+
+
 if __name__ == "__main__":   # pragma: no cover
     raise SystemExit(pytest.main([__file__, "-q"]))
+
+
+# ---------------------------------------------------------------------------
+# running simulations in processes
+# ---------------------------------------------------------------------------
+
+
+def _parallel_probe(payload):
+    """Top-level so it can be pickled into a spawned worker."""
+    import os
+    import signal
+    import time
+
+    kind = payload["kind"]
+    if kind == "ok":
+        return payload["n"] * 2
+    if kind == "raise":
+        raise ValueError("deliberate")
+    if kind == "killed":
+        os.kill(os.getpid(), signal.SIGKILL)   # what the OOM killer does to us
+    if kind == "hang":
+        time.sleep(600)
+    return None
+
+
+def test_a_killed_worker_is_reported_and_does_not_hang_the_sweep(monkeypatch):
+    """The property that makes an overnight sweep trustworthy.
+
+    A process pool can deadlock when a child is killed abruptly, because the
+    child may die holding the lock on the queue the parent is reading -- and
+    then the parent waits forever, its shutdown waits forever, and a sweep
+    that has failed is indistinguishable from one that is still working.  The
+    per-simulation wall budget cannot help: it is enforced inside the worker,
+    which is the thing that died.
+
+    So every task must end in exactly one of three states, and the sweep must
+    finish: a result, an error it reports, or a timeout it enforces itself.
+
+    The deadline here is generous on purpose.  A spawned worker has to import
+    NumPy and SciPy before it runs anything, and a tight deadline would make
+    this test fail on a loaded machine for a reason that has nothing to do
+    with what it is checking.
+    """
+    import time
+
+    from rattus.core import parallel
+
+    tasks = [("a", {"kind": "ok", "n": 21}),
+             ("b", {"kind": "raise"}),
+             ("c", {"kind": "killed"}),
+             ("e", {"kind": "ok", "n": 1})]
+    t0 = time.monotonic()
+    results, errors = parallel.run_tasks(_parallel_probe, tasks, workers=2,
+                                         task_timeout_s=120.0)
+    elapsed = time.monotonic() - t0
+
+    assert results == {"a": 42, "e": 2}, (results, errors)
+    assert set(errors) == {"b", "c"}, errors
+    assert "deliberate" in errors["b"]
+    # killed from outside: the branch a process pool turns into a hang
+    assert "no result" in errors["c"]
+    assert set(results) | set(errors) == {k for k, _ in tasks}
+    assert elapsed < 120.0, f"the sweep took {elapsed:.0f}s, which is a hang"
+
+
+def test_a_worker_that_never_returns_is_killed_by_its_deadline(monkeypatch):
+    """The timeout is the parent's, so it holds even when the worker's own
+    wall budget does not -- a native library spinning inside a solver call
+    never reaches the budget check."""
+    import time
+
+    from rattus.core import parallel
+
+    monkeypatch.setattr(parallel, "STARTUP_GRACE_S", 15.0)
+    t0 = time.monotonic()
+    results, errors = parallel.run_tasks(
+        _parallel_probe, [("d", {"kind": "hang"})], workers=1,
+        task_timeout_s=1.0)
+    elapsed = time.monotonic() - t0
+
+    assert not results
+    assert "killed after" in errors["d"], errors
+    assert elapsed < 90.0, f"took {elapsed:.0f}s to enforce a 16s deadline"
+
+
+def test_intraperitoneal_absorption_is_not_the_oral_rate():
+    """The route has its own barrier, and it is twenty times thinner.
+
+    An intraperitoneal dose used to be put in the oral depot and absorbed with
+    the oral rate constant.  For amphetamine that constant is 0.28 per hour, a
+    two-and-a-half-hour absorption half-life, so at fifteen simulated minutes
+    under seven per cent of the dose had been absorbed.  Intraperitoneal is
+    the dominant route in the entire rat literature, which makes it the error
+    most of the corpus rested on.
+    """
+    import math
+
+    from rattus.calibrate import _compounds
+    from rattus.engines.pharmacokinetics import (
+        DEPOT_PERFUSION_LIMIT_PER_S, derive_disposition, parenteral_ka)
+
+    for name in ("amphetamine", "cocaine", "caffeine", "morphine"):
+        d = derive_disposition(_compounds([name])[name])
+        assert d.ka_ip > d.ka, f"{name}: ip is not faster than oral"
+        assert d.ka_ip >= d.ka_sc, f"{name}: ip is not faster than sc"
+        # minutes, not hours: the whole point of the fix
+        t_half_min = math.log(2.0) / d.ka_ip / 60.0
+        assert 1.0 < t_half_min < 20.0, f"{name}: ip t1/2 is {t_half_min:.1f} min"
+
+    # and no molecule, however permeable, outruns perfusion of the depot
+    assert parenteral_ka(1.0, "ip") == DEPOT_PERFUSION_LIMIT_PER_S["ip"]
+    assert parenteral_ka(1.0, "sc") == DEPOT_PERFUSION_LIMIT_PER_S["sc"]
+    # an unknown route keeps the oral constant rather than inventing one
+    assert parenteral_ka(0.001, "iv") == 0.001
+
+
+def test_the_parenteral_depot_holds_no_oral_knowledge():
+    """`f_abs` must not be applied to an injected dose.
+
+    The fraction absorbed orally describes gut-wall and lumenal losses.  An
+    intraperitoneal dose passes none of those, so scaling it by `f_abs` would
+    discard a third of an injection for a reason that does not exist, while
+    hepatic first pass -- which does apply, because the drainage is portal --
+    must continue to.
+    """
+    import inspect
+
+    from rattus.engines import pharmacokinetics as pk
+
+    src = inspect.getsource(pk.PharmacokineticsEngine._deposit)
+    ip_branch = src.split('elif route in ("ip", "sc")')[1].split("elif")[0]
+    code = "\n".join(ln for ln in ip_branch.splitlines()
+                     if not ln.strip().startswith("#"))
+    assert "f_abs" not in code, "f_abs applied to an injected dose"
+    assert "parenteral_depot" in code
+    # both depots drain into the portal circulation, so first pass survives
+    rhs = inspect.getsource(pk.PharmacokineticsEngine.rhs)
+    assert 'd[idx["gut"]] += flux_abs + flux_par' in rhs
+
+
+def test_an_injected_dose_is_mass_conserved_through_the_new_depot():
+    """Adding a compartment must not open a hole in the mass balance."""
+    from rattus.core.orchestrator import Invariant, Orchestrator
+    from rattus.engines.molecular import MolecularEngine
+    from rattus.engines.pharmacokinetics import (
+        Dose, PharmacokineticsEngine, derive_disposition)
+
+    eng = MolecularEngine()
+    cmp = eng.register("amphetamine", "CC(N)Cc1ccccc1")
+    disp = derive_disposition(cmp)
+    for route in ("ip", "sc", "po", "iv"):
+        pk = PharmacokineticsEngine(
+            cmp, disp,
+            [Dose.mg_per_kg(2.0, cmp.mw, bw_kg=0.25, route=route)],
+            bw_kg=0.25)
+        orc = Orchestrator([pk], max_macro_dt=2.0, record_hz=0.01)
+        orc.initialise()
+        orc.add_invariant(
+            Invariant("mass", lambda s, c, pk=pk: pk.mass_balance_error(s),
+                      1e-9))
+        rep = orc.run(900.0)
+        assert rep.solver_failures == 0, route
+        assert not rep.invariant_violations, (route, rep.invariant_violations[:2])
+        assert abs(pk.mass_balance_error(orc.state)) < 1e-9, route
+
+
+def test_a_task_is_never_reported_twice(monkeypatch):
+    """Exactly one of result or error, per task, always.
+
+    A worker puts its result on the queue and then exits, so the parent can
+    see the exit before it reads the queue.  Judging the worker on the exit
+    alone reported the task as having produced nothing, and then recorded the
+    result when it arrived: the same task in both maps, and any caller
+    counting failures seeing one that did not happen.  The failure is
+    load-dependent, which is why it is asserted directly rather than left to
+    whether a machine happens to be busy -- and it is asserted over several
+    runs of a batch sized to make a worker exit while the parent is mid-read.
+    """
+    from rattus.core import parallel
+
+    monkeypatch.setattr(parallel, "STARTUP_GRACE_S", 30.0)
+    tasks = [(str(i), {"kind": "ok", "n": i}) for i in range(8)]
+    for _ in range(3):
+        results, errors = parallel.run_tasks(
+            _parallel_probe, tasks, workers=4, task_timeout_s=60.0)
+        both = set(results) & set(errors)
+        assert not both, f"reported twice: {both} ({errors})"
+        assert set(results) | set(errors) == {k for k, _ in tasks}
+        assert not errors, errors
+        assert results == {str(i): i * 2 for i in range(8)}

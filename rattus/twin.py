@@ -34,16 +34,15 @@ from __future__ import annotations
 
 import json
 import math
-import os
 import time
 from collections import Counter, defaultdict
-from concurrent.futures import ProcessPoolExecutor, as_completed
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Iterable, Sequence
 
 import numpy as np
 
+from .core.parallel import default_workers, run_tasks
 from .core.provenance import Evidence
 from .data.literature import CORPUS, Corpus, InVivoObs
 from .data.literature.structures import STRUCTURES, UNSTRUCTURED
@@ -407,11 +406,25 @@ def read_cognition(t, v, obs):
         "a place code) that the model does not have")
 
 
-def read_nociception(t, v, obs):
-    raise OutOfScope(
+#: Domains no reader can ever score, and why.
+#:
+#: These are not failures and not gaps in the corpus: they are endpoints the
+#: organism has no mechanism for, so no simulation of it can produce them.
+#: Naming them here rather than only raising inside the reader has a practical
+#: effect -- the planner does not schedule simulations whose every observation
+#: is unscoreable.  Before that, scoring the corpus's 67 nociception rows ran
+#: four full integrated-resolution morphine simulations and then discarded all
+#: of them, which is an hour of an overnight sweep spent computing nothing.
+UNREPRESENTED_DOMAINS: dict[str, str] = {
+    "nociception": (
         "the model has no nociceptive pathway: no primary afferents, no dorsal "
         "horn and no descending modulation, so no analgesia endpoint can be "
-        "derived from it")
+        "derived from it"),
+}
+
+
+def read_nociception(t, v, obs):
+    raise OutOfScope(UNREPRESENTED_DOMAINS["nociception"])
 
 
 READERS: dict[str, Reader] = {
@@ -494,6 +507,10 @@ def plan(corpus: Corpus, *, domains: Sequence[str] | None = None,
         if compounds and obs.compound not in compounds:
             continue
         if obs.compound in UNSTRUCTURED or obs.compound not in STRUCTURES:
+            scope.append(obs)
+            continue
+        if obs.domain in UNREPRESENTED_DOMAINS:
+            # in scope for reporting, but nothing to simulate for it
             scope.append(obs)
             continue
         res = DOMAIN_RESOLUTION.get(obs.domain, "integrated")
@@ -579,39 +596,75 @@ def _vehicle(resolution: str, hours: float, wall_budget_s: float,
     return cached
 
 
-def _simulate_worker(args) -> tuple[str, dict[str, Any] | None, str]:
-    req, wall = args
-    try:
-        out = simulate(req, wall_budget_s=wall)
-        return req.key(), _compress(out), ""
-    except Exception as exc:                       # pragma: no cover - defensive
-        return req.key(), None, f"{type(exc).__name__}: {exc}"
+def _vehicle_worker(args) -> dict[str, Any]:
+    """The untreated animal for one resolution-and-duration, compressed.
+
+    Run as a task of its own so that the sweep pays for one untreated animal
+    per configuration rather than one per dose group.  With a process per
+    simulation the in-process cache below cannot be shared between tasks, and
+    recomputing an identical trajectory for every dose would double the cost
+    of a sweep -- so the parent runs this once and hands the result to each
+    treated run.
+    """
+    resolution, hours, wall = args
+    return _compress_part(_vehicle(resolution, hours, wall, None))
+
+
+def _simulate_worker(args) -> dict[str, Any]:
+    """One simulation, in whatever process it is handed to.
+
+    Raises rather than returning an error string: the runner reports a failed
+    task and keeps the sweep going, so an exception here is data, not a crash.
+
+    ``vehicle`` is the already-compressed untreated animal for this request's
+    configuration when the parent has one, in which case only the treated
+    animal is simulated here.  Passing it in rather than recomputing it is
+    what keeps a process-per-simulation sweep the same cost as a pooled one.
+    """
+    req, wall, vehicle = args
+    if vehicle is None:
+        return _compress(simulate(req, wall_budget_s=wall))
+    rat = VirtualRat(None)
+    cfg = _config(req.resolution, req.hours, wall_budget_s=wall)
+    spec = CompoundSpec(
+        name=req.compound,
+        smiles=STRUCTURES[req.compound],
+        doses=[DoseSpec(mg_per_kg=req.dose_mg_kg, route=req.route)],
+    )
+    t0 = time.perf_counter()
+    treated = rat.run(spec, cfg)
+    return {"request": asdict(req), "wall_s": round(time.perf_counter() - t0, 2),
+            "treated": _compress_part(treated), "vehicle": vehicle}
 
 
 def _compress(run: dict[str, Any]) -> dict[str, Any]:
     """Keep only what the readers use, so results can be cached and passed
     between processes without carrying every trajectory."""
-    def part(res: SimulationResult) -> dict[str, Any]:
-        return {
-            "behaviour": res.behaviour,
-            "ethogram": res.ethogram,
-            "systemic": res.systemic,
-            "endocrine": res.endocrine,
-            "transmitters": res.transmitters,
-            "occupancy": res.occupancy,
-            "exposure": res.exposure,
-            "disposition": res.disposition,
-            "environment": res.environment,
-            "cognition": res.cognition,
-            "gait": res.gait,
-            "confidence": res.confidence,
-            "warnings": res.warnings,
-            "timeseries": {k: res.timeseries.get(k)
-                           for k in ("time_h", "plasma_uM", "brain_uM")
-                           if k in res.timeseries},
-        }
     return {"request": run["request"], "wall_s": run["wall_s"],
-            "treated": part(run["treated"]), "vehicle": part(run["vehicle"])}
+            "treated": _compress_part(run["treated"]),
+            "vehicle": _compress_part(run["vehicle"])}
+
+
+def _compress_part(res: SimulationResult) -> dict[str, Any]:
+    """The readable parts of one run, which is what every reader works from."""
+    return {
+        "behaviour": res.behaviour,
+        "ethogram": res.ethogram,
+        "systemic": res.systemic,
+        "endocrine": res.endocrine,
+        "transmitters": res.transmitters,
+        "occupancy": res.occupancy,
+        "exposure": res.exposure,
+        "disposition": res.disposition,
+        "environment": res.environment,
+        "cognition": res.cognition,
+        "gait": res.gait,
+        "confidence": res.confidence,
+        "warnings": res.warnings,
+        "timeseries": {k: res.timeseries.get(k)
+                       for k in ("time_h", "plasma_uM", "brain_uM")
+                       if k in res.timeseries},
+    }
 
 
 class _Shim:
@@ -922,31 +975,55 @@ def run_scorecard(
     failures: dict[str, str] = {}
     t0 = time.perf_counter()
     if todo:
-        workers = workers or max(1, min(8, (os.cpu_count() or 2) - 1))
+        workers = default_workers(workers)
         say(f"{len(todo)} simulations to run on {workers} workers "
             f"({len(requests) - len(todo)} already cached)")
         done = 0
-        if workers == 1:
-            for req in todo:
-                key, out, err = _simulate_worker((req, wall_budget_s))
-                done += 1
-                if out is None:
-                    failures[key] = err
-                else:
-                    runs[key] = out
-                say(f"  [{done}/{len(todo)}] {key} {err or 'ok'}")
-        else:
-            with ProcessPoolExecutor(max_workers=workers) as pool:
-                futs = {pool.submit(_simulate_worker, (r, wall_budget_s)): r
-                        for r in todo}
-                for fut in as_completed(futs):
-                    key, out, err = fut.result()
-                    done += 1
-                    if out is None:
-                        failures[key] = err
-                    else:
-                        runs[key] = out
-                    say(f"  [{done}/{len(todo)}] {key} {err or 'ok'}")
+        # One process per simulation, through the runner in ``core.parallel``
+        # rather than a process pool.  Two reasons, both of which showed up in
+        # practice: memory is handed back to the operating system between runs
+        # instead of ratcheting up until a long pass is killed, and a worker
+        # that dies -- out-of-memory kill, native crash -- is reported as a
+        # failed simulation instead of deadlocking the sweep.
+        def note(key: str, _value: Any, err: str | None) -> None:
+            nonlocal done
+            done += 1
+            say(f"  [{done}/{len(todo)}] {key} {err or 'ok'}")
+
+        # The untreated animal first, once per resolution-and-duration.  It is
+        # the same computation for every compound in that configuration, and
+        # with a process per simulation it cannot be cached between tasks, so
+        # the parent runs it here and hands it to each treated run.  A vehicle
+        # that fails is not fatal: those requests fall back to running their
+        # own, which is slower but still correct.
+        configs = sorted({(r.resolution, round(r.hours, 6)) for r in todo})
+        say(f"vehicle runs: {len(configs)}")
+        vehicles, veh_failed = run_tasks(
+            _vehicle_worker,
+            [(f"{res}|{hrs}", (res, hrs, wall_budget_s))
+             for res, hrs in configs],
+            workers=min(workers, len(configs)),
+            task_timeout_s=wall_budget_s * 2.0,
+        )
+        for key, err in veh_failed.items():
+            say(f"  vehicle {key} failed ({err}); its runs will each run "
+                "their own")
+
+        got, bad = run_tasks(
+            _simulate_worker,
+            [(r.key(),
+              (r, wall_budget_s,
+               vehicles.get(f"{r.resolution}|{round(r.hours, 6)}")))
+             for r in todo],
+            workers=workers,
+            # one task is a treated run *and* its matched vehicle, so the
+            # deadline is twice the per-simulation budget; a deadline equal to
+            # the budget would kill healthy long runs half way through
+            task_timeout_s=wall_budget_s * 2.0,
+            on_done=note,
+        )
+        runs.update(got)
+        failures.update(bad)
         if cache_path:
             cache_path.parent.mkdir(parents=True, exist_ok=True)
             cache_path.write_text(json.dumps(
@@ -965,6 +1042,14 @@ def run_scorecard(
                 observed=obs.value, predicted=None, status="out_of_scope",
                 mode="none", basis=obs.basis, evidence=obs.evidence.value,
                 reason=UNSTRUCTURED[obs.compound]))
+            continue
+        if obs.domain in UNREPRESENTED_DOMAINS:
+            scores.append(Score(
+                compound=obs.compound, endpoint=obs.endpoint,
+                dose_mg_kg=obs.dose_mg_kg, route=obs.route, region=obs.region,
+                observed=obs.value, predicted=None, status="out_of_scope",
+                mode="none", basis=obs.basis, evidence=obs.evidence.value,
+                reason=UNREPRESENTED_DOMAINS[obs.domain]))
             continue
         req = by_group.get((obs.compound, obs.dose_mg_kg, obs.route))
         run = runs.get(req.key()) if req else None

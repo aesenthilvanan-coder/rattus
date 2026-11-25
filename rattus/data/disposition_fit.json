@@ -1,60 +1,61 @@
 {
  "dataset": "87 measured rat pharmacokinetic observations from the in vivo corpus",
  "coefficients": {
-  "fu_icpt_base": -0.5533491092437295,
-  "fu_slope_base": 0.29105235390829914,
+  "fu_icpt_base": 0.021029218933257314,
+  "fu_slope_base": 0.3946471961922337,
   "fu_icpt_acid": 0.2,
   "fu_slope_acid": 0.75,
-  "kp_scale": 2.8885144710184623,
-  "kp_ap_coeff": 0.0,
+  "kp_scale": 1.0,
+  "kp_ap_coeff": 0.5,
   "kp_ap_logp_exp": 0.3,
-  "kpuu_icpt": 0.35300162760786125,
-  "kpuu_tpsa": -0.013722377631254053,
-  "kpuu_hbd": -0.08484567107865984,
+  "kpuu_icpt": 0.31918786917428943,
+  "kpuu_tpsa": -0.006226806954141014,
+  "kpuu_hbd": -0.1711486933176055,
   "kpuu_logp": 0.0,
   "kpuu_ion": 0.0,
   "kpuu_hba": 0.0,
   "kpuu_mw100": 0.0,
-  "clint_icpt": 2.017076449508632,
+  "kpuu_pgp": -1.1777082973067996,
+  "clint_icpt": 2.6031718929503405,
   "clint_logp": 0.0,
   "clint_tpsa": 0.0
  },
  "loo": {
-  "fu": 0.7363200475244963,
-  "kpuu": 0.26496327025538485,
-  "kp": 0.40105609635156814,
-  "clint": 0.7440203369534788
+  "fu": 0.5955409041908853,
+  "kpuu": 0.2307603228605476,
+  "kp": 0.4959092667132159,
+  "clint": 1.0247619099165375
  },
  "train": {
-  "fu": 0.6148580881962917,
-  "kpuu": 0.23114244416401522,
-  "kp": 0.35654376601288135,
-  "clint": 0.5955132836693513
+  "fu": 0.5293667439122415,
+  "kpuu": 0.1810227543649053,
+  "kp": 0.38255983638253593,
+  "clint": 0.9108994753058882
  },
  "prior": {
-  "fu": 1.3677654246756763,
-  "kpuu": 0.3834989521724139,
-  "kp": 0.5739096499449011,
-  "clint": 0.9559078566228546
+  "fu": 0.6664771059811271,
+  "kpuu": 0.36382198743911137,
+  "kp": 0.38255983638253593,
+  "clint": 1.313456154871015
  },
  "n": {
   "fu": 14,
   "kpuu": 17,
   "kp": 9,
-  "clint": 5
+  "clint": 9
  },
  "fits": [
   {
    "name": "fu",
    "coefficients": {
-    "fu_icpt_base": -0.5533491092437295,
-    "fu_slope_base": 0.29105235390829914,
+    "fu_icpt_base": 0.021029218933257314,
+    "fu_slope_base": 0.3946471961922337,
     "fu_icpt_acid": 0.2,
     "fu_slope_acid": 0.75
    },
    "n": 14,
-   "train_rmse": 0.6148580881962917,
-   "loo_rmse": 0.7363200475244963,
+   "train_rmse": 0.5293667439122415,
+   "loo_rmse": 0.5955409041908853,
    "loo_predictions": {},
    "observed": {
     "amphetamine [base]": 0.602,
@@ -72,25 +73,29 @@
     "sulpiride [base]": 0.176
    },
    "dropped": {
-    "acids": "only 1 measured unbound fractions in this class; the prior was kept"
+    "acids": "only 1 measured unbound fraction in this class; the prior was kept"
    },
+   "bounds": {},
    "scale": "log10(fu/(1-fu)); bases: fu_icpt_base + fu_slope_base",
-   "before_rmse": 1.3677654246756763
+   "before_rmse": 0.6664771059811271,
+   "chosen": "bases: fu_icpt_base + fu_slope_base",
+   "attempts": []
   },
   {
    "name": "kpuu",
    "coefficients": {
-    "kpuu_icpt": 0.35300162760786125,
-    "kpuu_tpsa": -0.013722377631254053,
-    "kpuu_hbd": -0.08484567107865984,
+    "kpuu_icpt": 0.31918786917428943,
+    "kpuu_tpsa": -0.006226806954141014,
+    "kpuu_hbd": -0.1711486933176055,
     "kpuu_logp": 0.0,
     "kpuu_ion": 0.0,
     "kpuu_hba": 0.0,
-    "kpuu_mw100": 0.0
+    "kpuu_mw100": 0.0,
+    "kpuu_pgp": -1.1777082973067996
    },
    "n": 17,
-   "train_rmse": 0.23114244416401522,
-   "loo_rmse": 0.26496327025538485,
+   "train_rmse": 0.1810227543649053,
+   "loo_rmse": 0.2307603228605476,
    "loo_predictions": {},
    "observed": {
     "amisulpride": -1.523,
@@ -112,61 +117,298 @@
     "sulpiride": -1.456
    },
    "dropped": {},
-   "scale": "log10(Kp,uu); kpuu_icpt + kpuu_tpsa + kpuu_hbd",
-   "before_rmse": 0.3834989521724139
+   "bounds": {},
+   "scale": "log10(Kp,uu); kpuu_icpt + kpuu_tpsa + kpuu_hbd + kpuu_pgp",
+   "before_rmse": 0.36382198743911137,
+   "chosen": "kpuu_icpt + kpuu_tpsa + kpuu_hbd + kpuu_pgp",
+   "attempts": [
+    {
+     "terms": [
+      "kpuu_icpt",
+      "kpuu_tpsa"
+     ],
+     "train_rmse": 0.2449,
+     "loo_rmse": 0.2678,
+     "rejected_for_sign": []
+    },
+    {
+     "terms": [
+      "kpuu_icpt",
+      "kpuu_tpsa",
+      "kpuu_hbd"
+     ],
+     "train_rmse": 0.2311,
+     "loo_rmse": 0.265,
+     "rejected_for_sign": []
+    },
+    {
+     "terms": [
+      "kpuu_icpt",
+      "kpuu_tpsa",
+      "kpuu_logp"
+     ],
+     "train_rmse": 0.2364,
+     "loo_rmse": 0.2827,
+     "rejected_for_sign": [
+      "kpuu_logp"
+     ]
+    },
+    {
+     "terms": [
+      "kpuu_icpt",
+      "kpuu_tpsa",
+      "kpuu_hbd",
+      "kpuu_logp"
+     ],
+     "train_rmse": 0.2013,
+     "loo_rmse": 0.2518,
+     "rejected_for_sign": [
+      "kpuu_logp"
+     ]
+    },
+    {
+     "terms": [
+      "kpuu_icpt",
+      "kpuu_tpsa",
+      "kpuu_hbd",
+      "kpuu_logp",
+      "kpuu_ion"
+     ],
+     "train_rmse": 0.1983,
+     "loo_rmse": 0.2639,
+     "rejected_for_sign": [
+      "kpuu_logp",
+      "kpuu_ion"
+     ]
+    },
+    {
+     "terms": [
+      "kpuu_icpt",
+      "kpuu_tpsa",
+      "kpuu_hbd",
+      "kpuu_logp",
+      "kpuu_mw100"
+     ],
+     "train_rmse": 0.1916,
+     "loo_rmse": 0.2785,
+     "rejected_for_sign": []
+    },
+    {
+     "terms": [
+      "kpuu_icpt",
+      "kpuu_tpsa",
+      "kpuu_hbd",
+      "kpuu_logp",
+      "kpuu_ion",
+      "kpuu_mw100"
+     ],
+     "train_rmse": 0.1857,
+     "loo_rmse": 0.2972,
+     "rejected_for_sign": [
+      "kpuu_ion"
+     ]
+    },
+    {
+     "terms": [
+      "kpuu_icpt",
+      "kpuu_pgp"
+     ],
+     "train_rmse": 0.3499,
+     "loo_rmse": 0.3939,
+     "rejected_for_sign": []
+    },
+    {
+     "terms": [
+      "kpuu_icpt",
+      "kpuu_tpsa",
+      "kpuu_pgp"
+     ],
+     "train_rmse": 0.2316,
+     "loo_rmse": 0.2869,
+     "rejected_for_sign": []
+    },
+    {
+     "terms": [
+      "kpuu_icpt",
+      "kpuu_tpsa",
+      "kpuu_hbd",
+      "kpuu_pgp"
+     ],
+     "train_rmse": 0.181,
+     "loo_rmse": 0.2308,
+     "rejected_for_sign": []
+    },
+    {
+     "terms": [
+      "kpuu_icpt",
+      "kpuu_tpsa",
+      "kpuu_logp",
+      "kpuu_pgp"
+     ],
+     "train_rmse": 0.2313,
+     "loo_rmse": 0.3123,
+     "rejected_for_sign": [
+      "kpuu_logp"
+     ]
+    },
+    {
+     "terms": [
+      "kpuu_icpt",
+      "kpuu_tpsa",
+      "kpuu_hbd",
+      "kpuu_logp",
+      "kpuu_pgp"
+     ],
+     "train_rmse": 0.1782,
+     "loo_rmse": 0.2469,
+     "rejected_for_sign": [
+      "kpuu_logp"
+     ]
+    },
+    {
+     "terms": [
+      "kpuu_icpt",
+      "kpuu_tpsa",
+      "kpuu_hbd",
+      "kpuu_logp",
+      "kpuu_ion",
+      "kpuu_pgp"
+     ],
+     "train_rmse": 0.1668,
+     "loo_rmse": 0.2561,
+     "rejected_for_sign": [
+      "kpuu_logp",
+      "kpuu_ion"
+     ]
+    },
+    {
+     "terms": [
+      "kpuu_icpt",
+      "kpuu_tpsa",
+      "kpuu_hbd",
+      "kpuu_logp",
+      "kpuu_ion",
+      "kpuu_hba",
+      "kpuu_mw100",
+      "kpuu_pgp"
+     ],
+     "train_rmse": 0.1571,
+     "loo_rmse": 0.2724,
+     "rejected_for_sign": [
+      "kpuu_ion"
+     ]
+    }
+   ]
   },
   {
    "name": "kp",
    "coefficients": {
-    "kp_scale": 2.8885144710184623,
-    "kp_ap_coeff": 0.0,
+    "kp_scale": 1.0,
+    "kp_ap_coeff": 0.5,
     "kp_ap_logp_exp": 0.3
    },
    "n": 9,
-   "train_rmse": 0.35654376601288135,
-   "loo_rmse": 0.40105609635156814,
+   "train_rmse": 0.38255983638253593,
+   "loo_rmse": 0.4959092667132159,
    "loo_predictions": {},
    "observed": {
-    "amphetamine": 0.486,
-    "caffeine": 0.549,
-    "clozapine": 0.46,
-    "cocaine": 0.179,
-    "fluoxetine": 0.589,
-    "haloperidol": 1.087,
-    "ketamine": -0.183,
-    "morphine": 0.152,
-    "sulpiride": 0.832
+    "amphetamine": 0.517,
+    "caffeine": 0.452,
+    "clozapine": 0.933,
+    "cocaine": 0.514,
+    "fluoxetine": 1.063,
+    "haloperidol": 1.895,
+    "ketamine": 0.529,
+    "morphine": 0.159,
+    "sulpiride": 0.889
    },
    "dropped": {},
-   "scale": "log10(Kp,brain,total) residual; kp_log_scale",
-   "before_rmse": 0.5739096499449011
+   "bounds": {},
+   "scale": "log10(Kp,brain,total) residual; prior retained (no fitted subset generalised better than the shipped relationship on this data, so the prior was kept)",
+   "before_rmse": 0.38255983638253593,
+   "chosen": "prior retained",
+   "attempts": [
+    {
+     "terms": [
+      "kp_log_scale"
+     ],
+     "train_rmse": 0.4777,
+     "loo_rmse": 0.5374,
+     "rejected_for_sign": []
+    },
+    {
+     "terms": [
+      "kp_log_scale",
+      "kp_ap_gain"
+     ],
+     "train_rmse": 0.3651,
+     "loo_rmse": 0.4959,
+     "rejected_for_sign": []
+    }
+   ]
   },
   {
    "name": "clint",
    "coefficients": {
-    "clint_icpt": 2.017076449508632,
+    "clint_icpt": 2.6031718929503405,
     "clint_logp": 0.0,
     "clint_tpsa": 0.0
    },
-   "n": 5,
-   "train_rmse": 0.5955132836693513,
-   "loo_rmse": 0.7440203369534788,
+   "n": 9,
+   "train_rmse": 0.9108994753058882,
+   "loo_rmse": 1.0247619099165375,
    "loo_predictions": {},
    "observed": {
-    "amphetamine": 1.948,
-    "caffeine": 1.611,
-    "clozapine": 3.088,
-    "fluoxetine": 2.112,
-    "sulpiride": 1.347
+    "amphetamine": 1.792,
+    "caffeine": 1.313,
+    "clozapine (>=)": 3.309,
+    "cocaine (>=)": 3.267,
+    "fluoxetine": 2.136,
+    "haloperidol (>=)": 3.874,
+    "ketamine (>=)": 3.45,
+    "morphine (>=)": 2.93,
+    "sulpiride": 1.358
    },
-   "dropped": {
-    "cocaine": "flow-limited: blood clearance 74 is at hepatic blood flow 45 mL/min/kg, so the well-stirred inversion is singular",
-    "haloperidol": "flow-limited: blood clearance 47 is at hepatic blood flow 45 mL/min/kg, so the well-stirred inversion is singular",
-    "ketamine": "flow-limited: blood clearance 63 is at hepatic blood flow 45 mL/min/kg, so the well-stirred inversion is singular",
-    "morphine": "flow-limited: blood clearance 53 is at hepatic blood flow 45 mL/min/kg, so the well-stirred inversion is singular"
+   "dropped": {},
+   "bounds": {
+    "clozapine": "flow-limited: blood clearance 45 is at or above hepatic blood flow 45 mL/min/kg, so the well-stirred inversion is singular; entered as a lower bound on intrinsic clearance rather than dropped",
+    "cocaine": "flow-limited: blood clearance 87 is at or above hepatic blood flow 45 mL/min/kg, so the well-stirred inversion is singular; entered as a lower bound on intrinsic clearance rather than dropped",
+    "haloperidol": "flow-limited: blood clearance 49 is at or above hepatic blood flow 45 mL/min/kg, so the well-stirred inversion is singular; entered as a lower bound on intrinsic clearance rather than dropped",
+    "ketamine": "flow-limited: blood clearance 80 is at or above hepatic blood flow 45 mL/min/kg, so the well-stirred inversion is singular; entered as a lower bound on intrinsic clearance rather than dropped",
+    "morphine": "flow-limited: blood clearance 55 is at or above hepatic blood flow 45 mL/min/kg, so the well-stirred inversion is singular; entered as a lower bound on intrinsic clearance rather than dropped"
    },
-   "scale": "log10(CLint uL/min/mg); clint_icpt",
-   "before_rmse": 0.9559078566228546
+   "scale": "log10(CLint uL/min/mg); 4 exact + 5 lower bounds; clint_icpt",
+   "before_rmse": 1.313456154871015,
+   "chosen": "clint_icpt",
+   "attempts": [
+    {
+     "terms": [
+      "clint_icpt"
+     ],
+     "train_rmse": 0.9109,
+     "loo_rmse": 1.0248,
+     "rejected_for_sign": []
+    },
+    {
+     "terms": [
+      "clint_icpt",
+      "clint_logp"
+     ],
+     "train_rmse": 0.7085,
+     "loo_rmse": 1.2782,
+     "rejected_for_sign": []
+    },
+    {
+     "terms": [
+      "clint_icpt",
+      "clint_logp",
+      "clint_tpsa"
+     ],
+     "train_rmse": 0.7085,
+     "loo_rmse": 1.7898,
+     "rejected_for_sign": []
+    }
+   ]
   }
  ]
 }

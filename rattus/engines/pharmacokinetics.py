@@ -23,7 +23,8 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from ..chem import Compound, fraction_ionised_base, fraction_neutral
+from ..chem import (Compound, efflux_ratio, fraction_ionised_base,
+                    fraction_neutral)
 from ..core.engine import BaseEngine, Context
 from ..core.provenance import Confidence, Evidence, Param, ParamSet
 from ..core.state import OrganismState, StateLayout
@@ -97,11 +98,21 @@ DISPOSITION_DEFAULTS: dict[str, float] = {
     "kpuu_ion": -0.45,
     "kpuu_hba": 0.0,
     "kpuu_mw100": 0.0,
+    # active efflux: log10 Kp,uu lost at a P-gp liability score of one.  Zero
+    # in the shipped prior -- the passive model is what the platform shipped
+    # with -- and negative once calibration finds that the term improves the
+    # leave-one-compound-out error.  See ``chem.pgp_efflux_score``.
+    "kpuu_pgp": 0.0,
     # hepatic intrinsic clearance: log10(uL/min/mg microsomal protein)
     "clint_icpt": 0.90,
     "clint_logp": 0.45,
     "clint_tpsa": -0.008,
 }
+
+#: Coefficients that did not exist when the calibration file format was first
+#: written, and whose prior value switches the mechanism off.  A fit file that
+#: lacks them is usable; see ``load_fitted``.
+_COEFFS_ADDED_AFTER_V1: frozenset[str] = frozenset({"kpuu_pgp"})
 
 #: The coefficients actually in force.  Mutated only by ``load_fitted`` and
 #: ``reset_coefficients``, never by a simulation.
@@ -132,13 +143,25 @@ def load_fitted(path: str | "Path" | None = None) -> dict[str, float]:
     blob = json.loads(p.read_text())
     coeffs = blob.get("coefficients", {})
     missing = sorted(set(DISPOSITION_DEFAULTS) - set(coeffs))
+    # A coefficient introduced after a calibration file was written cannot be
+    # in it.  Those named here fall back to their prior, which is a no-op by
+    # construction (the mechanism is switched off), and the fallback is
+    # recorded in the parameter audit rather than passed over in silence.  Any
+    # other missing coefficient is still an error, because substituting a
+    # prior for a relationship the file does fit would mix two fits.
+    fell_back = [k for k in missing if k in _COEFFS_ADDED_AFTER_V1]
+    missing = [k for k in missing if k not in _COEFFS_ADDED_AFTER_V1]
     if missing:
         raise ValueError(
             f"{p}: calibration file is missing coefficients {missing}; a "
             "partial override would mix a fitted relationship with a prior one")
-    DISPOSITION_COEFFS.update({k: float(coeffs[k]) for k in DISPOSITION_DEFAULTS})
+    DISPOSITION_COEFFS.update({
+        k: float(coeffs[k]) if k in coeffs else DISPOSITION_DEFAULTS[k]
+        for k in DISPOSITION_DEFAULTS})
     DISPOSITION_SOURCE.update({
-        "origin": f"fitted, {p.name}",
+        "origin": f"fitted, {p.name}" + (
+            f" (predates {', '.join(sorted(fell_back))}; prior kept for "
+            "those, so that mechanism is off)" if fell_back else ""),
         "fitted_against": blob.get("dataset", ""),
         # cross-validated error, in log units, rounded to the precision the
         # number actually carries
@@ -164,7 +187,13 @@ def _fit_path():
 _DEFAULT_FIT_PATH = _fit_path()
 
 COMPARTMENTS = (
-    "gut_lumen", "gut", "liver", "plasma", "brain_vascular", "brain",
+    # Two depots, not one.  An intraperitoneal dose used to be put into
+    # `gut_lumen` and absorbed with the oral rate constant, which is the wrong
+    # barrier: see `parenteral_ka`.  A separate depot lets each route carry its
+    # own absorption rate while both still drain into the portal circulation,
+    # so hepatic first pass continues to apply to both.
+    "gut_lumen", "parenteral_depot",
+    "gut", "liver", "plasma", "brain_vascular", "brain",
     "heart", "kidney", "muscle", "fat", "rest",
     "cleared_hepatic", "cleared_renal", "cleared_other",
     "metabolite_plasma", "metabolite_cleared", "absorbed_total",
@@ -204,6 +233,73 @@ class Dose:
                    label=label or f"{mg_kg} mg/kg {route}")
 
 
+#: How much faster a drug crosses the peritoneal mesothelium than the
+#: intestinal epithelium, as a ratio of permeability-surface products.
+#:
+#: The peritoneum is a single layer of mesothelial cells over a richly
+#: vascularised serosa, with no mucus layer, no tight-junction barrier of the
+#: enterocyte kind, no efflux at the apical membrane and no transit: an
+#: injected bolus is in contact with the whole surface immediately.  Published
+#: rat absorption half-lives bear the difference out -- minutes by the
+#: intraperitoneal route against tens of minutes to hours by mouth for the same
+#: small molecules -- and a factor of around twenty is the middle of that
+#: range.  It is a ratio of surfaces and barriers, not a number chosen to match
+#: any endpoint this model is scored on.
+IP_ABSORPTION_ADVANTAGE = 20.0
+
+#: The same ratio for the subcutaneous route.  Subcutis is a diffusion-limited
+#: depot in poorly perfused tissue, so it is faster than the gut but far slower
+#: than the peritoneum, and for anything hydrophilic the limit is perfusion of
+#: the depot rather than permeability.
+SC_ABSORPTION_ADVANTAGE = 4.0
+
+#: Fastest absorption each depot route can show, 1/s.  Beyond this the step is
+#: no longer membrane-limited but limited by perfusion of the depot itself, so
+#: a more permeable molecule cannot be absorbed any faster.  The two limits
+#: differ because the depots differ: the peritoneal serosa is richly
+#: vascularised and a freely permeable small molecule leaves it with a
+#: half-life of about ninety seconds, whereas subcutis is among the more poorly
+#: perfused tissues in the body and cannot clear a depot faster than minutes
+#: however permeable the molecule is.  Without the second limit the two routes
+#: collapse onto each other for every lipophilic compound, which would make
+#: them indistinguishable in exactly the regime where they are not.
+DEPOT_PERFUSION_LIMIT_PER_S = {
+    "ip": 0.0077,      # t1/2 = 90 s
+    "sc": 0.0014,      # t1/2 = 8 min
+}
+
+
+def parenteral_ka(ka_oral: float, route: str) -> float:
+    """Absorption rate constant for a depot route, from the oral one.
+
+    Intraperitoneal dosing used to reuse ``ka``, the oral constant, which is a
+    mechanism error with large consequences rather than an approximation.  For
+    amphetamine that constant is 0.28 per hour -- a two-and-a-half-hour
+    absorption half-life -- so at fifteen simulated minutes less than seven per
+    cent of an intraperitoneal dose had been absorbed, unbound brain
+    concentration came out near ten nanomolar against a dissociation constant
+    of 1.6 micromolar, dopamine transporter occupancy was under one per cent,
+    and a releasing dose of amphetamine therefore moved striatal dopamine less
+    than a blocking dose of cocaine.  The ordering of two mechanisms was
+    inverted by an absorption constant belonging to a different barrier.
+
+    Intraperitoneal is the dominant route in the rat literature, so this is
+    also the route most of the corpus depends on.  The rate is scaled by the
+    ratio of permeability-surface products between the two barriers and then
+    capped, because once the membrane stops being the obstacle the depot's own
+    perfusion is, and no molecule crosses faster than blood carries it away.
+
+    Both the advantage and the cap are physiology.  Neither was fitted, and in
+    particular neither was chosen against any transmitter or behavioural
+    endpoint this model is scored on.
+    """
+    advantage = {"ip": IP_ABSORPTION_ADVANTAGE,
+                 "sc": SC_ABSORPTION_ADVANTAGE}.get(route)
+    if advantage is None:
+        return ka_oral
+    return float(min(ka_oral * advantage, DEPOT_PERFUSION_LIMIT_PER_S[route]))
+
+
 @dataclass
 class DispositionParameters:
     """Compound-specific disposition parameters, all derived or measured."""
@@ -216,10 +312,23 @@ class DispositionParameters:
     ps_brain_out: float        # mL/s unbound efflux PS; PS_in/PS_out == Kp,uu
     clint_hepatic: float       # mL/s intrinsic clearance (whole liver)
     cl_renal: float            # mL/s
-    ka: float                  # 1/s absorption rate constant
+    ka: float                  # 1/s absorption rate constant, oral
     f_abs: float               # fraction of an oral dose absorbed
+    #: Absorption rate constants for the parenteral depot routes, 1/s.  These
+    #: are not the oral constant: see :func:`parenteral_ka` for why borrowing
+    #: it understates an intraperitoneal dose by more than an order of
+    #: magnitude over the first quarter of an hour.
+    ka_ip: float = 0.0
+    ka_sc: float = 0.0
     fu_tissue: dict[str, float] = field(default_factory=dict)
     provenance: dict[str, str] = field(default_factory=dict)
+    #: Apparent P-glycoprotein efflux ratio applied to the passive Kp,uu.
+    #: 1.0 means no efflux was attributed, which is the case for every
+    #: compound when the efflux coefficient is at its prior, and for any
+    #: compound whose Kp,uu was supplied as a measurement.
+    efflux_ratio_brain: float = 1.0
+    #: Passive Kp,uu before efflux, kept so the two can be reported apart.
+    kp_uu_brain_passive: float = 0.0
 
     def systemic_clearance_ml_min_kg(self, bw_kg: float = 0.25) -> float:
         """Plasma clearance by the well-stirred liver, plus the renal route.
@@ -296,8 +405,14 @@ def derive_disposition(cmp: Compound, *, measured_fu: float | None = None,
         # neutral-species partitioning plus water fraction
         num = (nl + 0.3 * nph) * pow_ + (w + 0.7 * nph)
         kp_t = (num / max(denom_plasma, 1e-9)) * fu * C["kp_scale"]
-        # basic drugs additionally bind acidic phospholipids in tissue
-        if d.strongest_base_pka and d.strongest_base_pka > 7.0:
+        # Basic drugs additionally bind acidic phospholipids in tissue, in
+        # proportion to how much of the drug is actually protonated at
+        # intracellular pH.  No pKa threshold: the ionised fraction is already
+        # the physical quantity and it goes to zero on its own for a weak
+        # base, whereas a cut-off makes two compounds a tenth of a pKa unit
+        # apart get treated completely differently -- and shifts which
+        # compounds qualify every time the pKa model is improved.
+        if d.strongest_base_pka:
             fi = fraction_ionised_base(d.strongest_base_pka, 7.0)
             kp_t *= 1.0 + C["kp_ap_coeff"] * fi * (
                 10 ** (C["kp_ap_logp_exp"] * max(logp, 0.0)))
@@ -307,25 +422,30 @@ def derive_disposition(cmp: Compound, *, measured_fu: float | None = None,
 
     # --- blood:plasma ratio ---------------------------------------------
     bp = 0.8 + 0.25 * max(min(logp, 5.0), 0.0) / 5.0
-    if d.strongest_base_pka and d.strongest_base_pka > 8.0:
-        bp += 0.25
+    if d.strongest_base_pka:
+        # a protonated base partitions into the erythrocyte, in proportion to
+        # the protonated fraction rather than above a threshold pKa
+        bp += 0.25 * fraction_ionised_base(d.strongest_base_pka, 7.4)
     bp = float(np.clip(bp, 0.5, 2.0))
     prov["blood_plasma_ratio"] = "derived:lipophilicity_prior"
 
     # --- blood-brain barrier --------------------------------------------
+    efflux_ratio_brain = 1.0
+    kpuu_passive = 0.0
     if measured_kp_uu is not None:
         kpuu = float(np.clip(measured_kp_uu, 1e-4, 10.0))
+        kpuu_passive = kpuu
         prov["Kp_uu_brain"] = "measured"
     else:
-        # Unbound brain-to-plasma partitioning.  Driven by polar surface and
-        # hydrogen-bond donor count (the dominant passive-permeability terms),
-        # modest lipophilicity credit, and a penalty for being a permanently
-        # protonated base.  Known limitation: active efflux liability is not
-        # structurally recognised, so established P-gp substrates are
-        # over-predicted; the kpuu_scale prior carries that spread.
-        f_ion = 0.0
-        if d.strongest_base_pka and d.strongest_base_pka > 8.5:
-            f_ion = fraction_ionised_base(d.strongest_base_pka, 7.4)
+        # Unbound brain-to-plasma partitioning, in two steps.  First the
+        # passive gradient: polar surface and hydrogen-bond donor count (the
+        # dominant passive-permeability terms), modest lipophilicity credit,
+        # and a penalty for being a permanently protonated base.  Then active
+        # efflux, as a transporter-recognition score times a calibrated log
+        # efflux ratio, which divides the passive gradient.  The second step is
+        # a no-op unless calibration has installed a non-zero ``kpuu_pgp``.
+        f_ion = (fraction_ionised_base(d.strongest_base_pka, 7.4)
+                 if d.strongest_base_pka else 0.0)
         z = (
             C["kpuu_icpt"]
             + C["kpuu_tpsa"] * d.tpsa
@@ -335,8 +455,15 @@ def derive_disposition(cmp: Compound, *, measured_fu: float | None = None,
             + C["kpuu_hba"] * d.hba
             + C["kpuu_mw100"] * (d.mw / 100.0)
         )
-        kpuu = float(np.clip(10 ** z, 5e-3, 1.5))
-        prov["Kp_uu_brain"] = "derived:physicochemical_prior"
+        kpuu_passive = float(np.clip(10 ** z, 5e-3, 1.5))
+        efflux_ratio_brain = efflux_ratio(d, C["kpuu_pgp"])
+        kpuu = float(np.clip(kpuu_passive / efflux_ratio_brain, 1e-4, 1.5))
+        # a ratio within a few percent of unity is not an attributed
+        # mechanism, and labelling it as one would read as a finding
+        prov["Kp_uu_brain"] = (
+            "derived:physicochemical_prior"
+            if efflux_ratio_brain < 1.05 else
+            f"derived:physicochemical_prior/efflux({efflux_ratio_brain:.1f}x)")
     q_brain = cardiac_output(bw_kg) * Q_FRACTION["brain"]
     # Passive influx permeability, independent of the steady-state gradient:
     # how *fast* the barrier equilibrates.  Kp,uu sets the asymmetry, i.e. how
@@ -375,12 +502,18 @@ def derive_disposition(cmp: Compound, *, measured_fu: float | None = None,
     f_abs = float(np.clip(1.0 / (1.0 + 10 ** (-(0.6 * cmp.logd74 - 0.012 * d.tpsa + 1.2))),
                           0.05, 1.0))
     prov["ka"] = "derived:permeability_prior"
+    ka_ip = parenteral_ka(ka, "ip")
+    ka_sc = parenteral_ka(ka, "sc")
+    prov["ka_parenteral"] = "derived:serosal_area_and_perfusion_limit"
 
     return DispositionParameters(
         fu_plasma=fu, blood_plasma_ratio=bp, kp=kp, kp_uu_brain=kpuu,
         ps_brain_in=ps_brain_in, ps_brain_out=ps_brain_out,
         clint_hepatic=clint, cl_renal=cl_renal,
-        ka=ka, f_abs=f_abs, fu_tissue=fu_tissue, provenance=prov,
+        ka=ka, f_abs=f_abs, ka_ip=ka_ip, ka_sc=ka_sc,
+        fu_tissue=fu_tissue, provenance=prov,
+        efflux_ratio_brain=efflux_ratio_brain,
+        kp_uu_brain_passive=kpuu_passive,
     )
 
 
@@ -434,6 +567,18 @@ class PharmacokineticsEngine(BaseEngine):
             },
         )
         self._scaled: dict[str, float] = {}
+        # One rate per depot.  A simulation that mixes intraperitoneal and
+        # subcutaneous dosing takes the slower of the two, which is the
+        # conservative reading and is also the only case the single parenteral
+        # depot cannot represent exactly; mixing them in one experiment is not
+        # something the corpus does, and if it ever is the depot splits again.
+        routes = {d.route for d in self.doses}
+        if self.disp is None:
+            self._ka_parenteral = 0.0
+        elif "sc" in routes:
+            self._ka_parenteral = self.disp.ka_sc
+        else:
+            self._ka_parenteral = self.disp.ka_ip
 
     # ---- state ----------------------------------------------------------
     def declare(self, layout: StateLayout) -> None:
@@ -500,16 +645,33 @@ class PharmacokineticsEngine(BaseEngine):
             target = "plasma"
         elif route == "po":
             target = "gut_lumen"
-            amt *= self.disp.f_abs if self.disp else 1.0
         elif route in ("ip", "sc"):
-            target = "gut_lumen"       # absorbed via a first-order depot
+            # Its own depot, absorbed at the serosal rather than the enteral
+            # rate.  Nothing is lost to the gut lumen or the gut wall, so no
+            # `f_abs` applies; the drainage is portal, so hepatic first pass
+            # still does.
+            target = "parenteral_depot"
         elif route == "icv":
             target = "brain"
         else:
             target = "plasma"
         b = state.layout.block("pk.amount")
         i = b.start + list(COMPARTMENTS).index(target)
-        state.y[i] += amt
+        if route == "po":
+            # The fraction an oral dose does not absorb is *excreted*, not
+            # deleted.  It used to be multiplied out of the deposited amount
+            # while the full dose was still recorded as administered, so the
+            # mass balance -- the one invariant in this package that is exact
+            # by construction -- was out by exactly `1 - f_abs` on every oral
+            # run, 31% for amphetamine.  An invariant that is wrong for one
+            # route cannot catch a flux error in any of them, which is the
+            # whole reason it is checked after every macro step.
+            f_abs = self.disp.f_abs if self.disp else 1.0
+            state.y[i] += amt * f_abs
+            k = b.start + list(COMPARTMENTS).index("cleared_other")
+            state.y[k] += amt * (1.0 - f_abs)
+        else:
+            state.y[i] += amt
         j = state.layout.block("pk.administered").start
         state.y[j] += dose.amount_nmol
 
@@ -534,11 +696,13 @@ class PharmacokineticsEngine(BaseEngine):
         c_plasma = A[idx["plasma"]] / V["plasma"]
         c_blood = c_plasma * bp
 
-        # absorption from the depot
+        # absorption from each depot at that route's own rate
         flux_abs = ka * A[idx["gut_lumen"]]
         d[idx["gut_lumen"]] -= flux_abs
-        d[idx["gut"]] += flux_abs
-        d[idx["absorbed_total"]] += flux_abs
+        flux_par = self._ka_parenteral * A[idx["parenteral_depot"]]
+        d[idx["parenteral_depot"]] -= flux_par
+        d[idx["gut"]] += flux_abs + flux_par
+        d[idx["absorbed_total"]] += flux_abs + flux_par
 
         # ---- perfusion-limited tissues (venous equilibrium) -------------
         # Arterial outflow CO*c_blood is partitioned by Q_FRACTION, which sums
