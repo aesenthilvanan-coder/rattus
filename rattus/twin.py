@@ -1142,12 +1142,24 @@ def _series_scores(observations: Iterable[InVivoObs],
 
 
 def _fingerprint() -> str:
-    """A hash over every parameter value in the assembled organism.
+    """A hash over the assembled organism's parameters *and* its source.
 
-    Two scorecards are comparable only if they came from the same model, and
-    the cheapest way to be sure is to hash the parameter audit.  Any change to
-    any engine's parameters invalidates every cached run, which is the correct
-    behaviour even though it is the expensive one.
+    Two scorecards are comparable only if they came from the same model, and a
+    stale cache silently presents an old result as a current one -- which is
+    the one failure mode of a validation tool that matters, because it
+    manufactures improvements that never happened.
+
+    Hashing the parameter audit alone is not enough, and the gap is not
+    hypothetical: an absorption route rewritten in terms of module-level
+    constants and a changed derivative changed every intraperitoneal
+    simulation in the package while leaving the audit byte-identical, because
+    none of it was a registered ``Param``.  The cache was reused and the
+    scorecard reported numbers from the previous model.
+
+    So the source of every module that can affect a simulation is hashed too.
+    That invalidates the cache on any edit, including a comment, which is the
+    conservative direction: a cache miss costs wall time, and a false hit costs
+    a wrong conclusion.
     """
     import hashlib
 
@@ -1157,6 +1169,10 @@ def _fingerprint() -> str:
     h = hashlib.sha256()
     for row in orc.audit():
         h.update(f"{row['model']}.{row['name']}={row['value']!r};".encode())
+    package = Path(__file__).parent
+    for path in sorted(package.rglob("*.py")):
+        h.update(path.relative_to(package).as_posix().encode())
+        h.update(path.read_bytes())
     return h.hexdigest()[:16]
 
 

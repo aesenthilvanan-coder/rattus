@@ -221,6 +221,28 @@ audit and into every report. `rattus describe` states whether disposition came
 from the textbook priors or from a fit, against how many observations, and at
 what cross-validated error.
 
+## The run cache had to be able to see a change the audit cannot
+
+`rattus twin` caches its simulations so that a change to the *scoring* can be
+measured against identical runs, which is how the comparison in the next
+section was made. The cache is keyed on a fingerprint, and that fingerprint
+used to hash the parameter audit alone.
+
+That is not sufficient, and the gap is not hypothetical. The depot absorption
+routes are written as module-level constants and a changed derivative, none of
+it a registered `Param`, so rewriting them altered every intraperitoneal
+simulation in the package while leaving the audit byte-identical. The cache was
+reused and the scorecard reported the previous model's numbers as the current
+model's. Caught here by a result that did not move when a change had visibly
+moved the underlying simulation, which is luck rather than process.
+
+A stale cache is the one failure mode of a validation tool that matters,
+because it manufactures improvements that never happened, and it does so in
+the direction nobody checks. The fingerprint now hashes the source of every
+module in the package as well, so any edit invalidates every cached run. A
+cache miss costs wall time; a false hit costs a wrong conclusion. A test edits
+a module and asserts the fingerprint moves.
+
 ## A correct mechanism that made the score worse
 
 Intraperitoneal dosing reused the oral absorption rate constant, which is the

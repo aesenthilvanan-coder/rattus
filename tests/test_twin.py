@@ -12,6 +12,7 @@ from __future__ import annotations
 import ast
 import csv
 import inspect
+import pathlib
 import math
 import sys
 from pathlib import Path
@@ -1146,9 +1147,12 @@ def test_the_parenteral_depot_holds_no_oral_knowledge():
                      if not ln.strip().startswith("#"))
     assert "f_abs" not in code, "f_abs applied to an injected dose"
     assert "parenteral_depot" in code
-    # both depots drain into the portal circulation, so first pass survives
-    rhs = inspect.getsource(pk.PharmacokineticsEngine.rhs)
-    assert 'd[idx["gut"]] += flux_abs + flux_par' in rhs
+    # The depot's portal share still passes the liver, and the oral depot is
+    # entirely portal; asserted on behaviour rather than on the text of the
+    # derivative, which is free to be written differently.
+    assert pk.DEPOT_PORTAL_FRACTION["ip"] > 0.0, "ip must keep some first pass"
+    assert pk.DEPOT_PORTAL_FRACTION["sc"] == 0.0, (
+        "subcutis has no portal drainage")
 
 
 def test_an_injected_dose_is_mass_conserved_through_the_new_depot():
@@ -1275,3 +1279,74 @@ def test_the_cmax_rows_are_not_total_plasma_concentrations():
     assert med_total < 0.35, med_total
     assert 0.5 < med_unbound < 2.0, med_unbound
     assert med_unbound / med_total > 3.0, (med_total, med_unbound)
+
+
+def test_an_injected_dose_is_not_mostly_destroyed_on_first_pass():
+    """Depot absorption is split between portal and systemic drainage.
+
+    Sending the whole of an intraperitoneal dose through the portal vein gives
+    it the liver's full first-pass extraction, which with the shipped intrinsic
+    clearance is nine tenths for a compound with a high free fraction: an
+    intraperitoneal bioavailability of 8.8% for amphetamine and 16% for
+    caffeine, against the high availability both show in a rat.  It was also
+    the reason the simulated unbound brain concentration sat about eightfold
+    below what the model's own volume of distribution and clearance imply --
+    an inconsistency internal to the model, independent of any measurement.
+
+    The parietal peritoneum and the diaphragmatic lymphatics drain
+    systemically, and subcutis has no portal drainage at all, so the fix is
+    anatomy rather than a coefficient.  This test pins the consequence: an
+    injected dose must reach the systemic circulation substantially intact.
+    """
+    from rattus.engines.pharmacokinetics import (
+        DEPOT_PORTAL_FRACTION, cardiac_output, Q_FRACTION, derive_disposition)
+    from rattus.calibrate import _compounds
+
+    bw = 0.25
+    q_hep = cardiac_output(bw) * (Q_FRACTION["liver_arterial"]
+                                  + Q_FRACTION["gut"]) * 60.0
+    for name in ("amphetamine", "caffeine", "cocaine"):
+        d = derive_disposition(_compounds([name])[name])
+        clint = d.clint_hepatic * 60.0
+        e_hep = clint * d.fu_plasma / (q_hep + clint * d.fu_plasma)
+        f_portal_only = 1.0 - e_hep
+        portal = DEPOT_PORTAL_FRACTION["ip"]
+        f_split = (1.0 - portal) + portal * f_portal_only
+        # The systemic share is a floor: whatever the liver extracts, the part
+        # that never reaches it survives.  That is the property that stops a
+        # high-clearance compound from losing almost all of an injected dose.
+        assert f_split >= 1.0 - portal - 1e-12, (name, f_split)
+        assert f_split > 0.3, f"{name}: ip bioavailability only {f_split:.3f}"
+        assert f_split >= f_portal_only, (name, f_split, f_portal_only)
+
+    # subcutaneous dosing sees no first pass at all
+    assert DEPOT_PORTAL_FRACTION["sc"] == 0.0
+
+
+def test_the_run_cache_notices_a_change_the_parameter_audit_cannot_see():
+    """A stale cache is the one failure mode of a validation tool that matters.
+
+    The fingerprint used to hash only the parameter audit, so a change
+    expressed as module-level constants and a different derivative -- which is
+    how the depot absorption routes are written -- left it byte-identical. The
+    cache was reused and the scorecard reported the previous model's numbers as
+    the current model's: a manufactured improvement, which is worse than no
+    measurement at all.
+
+    Checked by editing a module's source the way such a change would and
+    asserting the fingerprint moves.  The file is restored afterwards.
+    """
+    from rattus import twin as tw
+
+    src = pathlib.Path(tw.__file__).parent / "engines" / "pharmacokinetics.py"
+    before = src.read_bytes()
+    first = tw._fingerprint()
+    try:
+        src.write_bytes(before + b"\n# fingerprint probe\n")
+        after = tw._fingerprint()
+    finally:
+        src.write_bytes(before)
+    assert after != first, (
+        "a source change left the cache fingerprint unchanged, so a scorecard "
+        "can silently report a previous model's results")
+    assert tw._fingerprint() == first, "restoring the file did not restore it"

@@ -269,6 +269,34 @@ DEPOT_PERFUSION_LIMIT_PER_S = {
 }
 
 
+#: Fraction of an absorbed depot dose that drains into the *portal* vein, and
+#: so passes the liver before reaching the rest of the body.
+#:
+#: This is anatomy and not a fitted number.  The visceral peritoneum -- the
+#: sheet over gut, mesentery and omentum -- drains portally, but the parietal
+#: peritoneum lining the abdominal wall and diaphragm drains into lumbar,
+#: intercostal and internal thoracic veins, and the diaphragmatic lymphatics
+#: carry a further share to the thoracic duct.  Both of those reach the
+#: systemic circulation without seeing the liver, and the parietal sheet is
+#: about a third of the peritoneal surface in a rat.
+#:
+#: Sending the whole dose portally is what the first version of this did, and
+#: it is not a small error: with the shipped intrinsic clearance it gives
+#: amphetamine an intraperitoneal bioavailability of 8.8% and caffeine 16%,
+#: against the high availability both actually show, and it was the reason the
+#: simulated unbound brain concentration sat about eightfold below what the
+#: model's own volume and clearance imply.
+#:
+#: Subcutis is not peritoneum and has no portal drainage at all: a
+#: subcutaneous dose reaches the systemic veins directly, so none of it is
+#: subject to hepatic first pass.  Routing it through the liver was simply
+#: wrong.
+DEPOT_PORTAL_FRACTION = {
+    "ip": 0.67,
+    "sc": 0.0,
+}
+
+
 def parenteral_ka(ka_oral: float, route: str) -> float:
     """Absorption rate constant for a depot route, from the oral one.
 
@@ -573,12 +601,13 @@ class PharmacokineticsEngine(BaseEngine):
         # depot cannot represent exactly; mixing them in one experiment is not
         # something the corpus does, and if it ever is the depot splits again.
         routes = {d.route for d in self.doses}
+        depot_route = "sc" if "sc" in routes else "ip"
         if self.disp is None:
             self._ka_parenteral = 0.0
-        elif "sc" in routes:
-            self._ka_parenteral = self.disp.ka_sc
         else:
-            self._ka_parenteral = self.disp.ka_ip
+            self._ka_parenteral = (self.disp.ka_sc if depot_route == "sc"
+                                   else self.disp.ka_ip)
+        self._portal_fraction = DEPOT_PORTAL_FRACTION[depot_route]
 
     # ---- state ----------------------------------------------------------
     def declare(self, layout: StateLayout) -> None:
@@ -701,7 +730,13 @@ class PharmacokineticsEngine(BaseEngine):
         d[idx["gut_lumen"]] -= flux_abs
         flux_par = self._ka_parenteral * A[idx["parenteral_depot"]]
         d[idx["parenteral_depot"]] -= flux_par
-        d[idx["gut"]] += flux_abs + flux_par
+        # An oral dose is entirely portal.  A depot dose is split: see
+        # DEPOT_PORTAL_FRACTION.  The systemic share arrives in plasma without
+        # passing the liver, which is why it exists -- with the shipped
+        # clearance, first pass removes nine tenths of a portal dose.
+        portal = self._portal_fraction * flux_par
+        d[idx["gut"]] += flux_abs + portal
+        d[idx["plasma"]] += flux_par - portal
         d[idx["absorbed_total"]] += flux_abs + flux_par
 
         # ---- perfusion-limited tissues (venous equilibrium) -------------
