@@ -89,6 +89,22 @@ missing rather than a coefficient that is wrong.
   cannot overrule one it has. Phenylephrine is recognised as a partial
   substrate, which is correct for the carrier and overstates how much of that
   drug's action is indirect.
+- **The hand-entered Cmax rows cannot score the plasma model, and are no
+  longer asked to.** `pk.cmax_plasma` rows are absolute concentrations in uM,
+  and their binding basis -- total or unbound -- was never recorded. Taking each
+  row's own dose and the compound's physiology-derived steady-state volume, the
+  rows sit about sevenfold below the total concentration that implies and
+  within a tenth of the unbound one, across fifteen chemically unrelated
+  compounds. The free fraction in that arithmetic is fitted to the corpus's own
+  measured `pk.fu_plasma` rows and cross-validated separately, so the
+  comparison is not circular. They were being compared with total plasma
+  concentration, which made the pk domain's magnitude error largely an artefact
+  of the mismatch. Such a row is now refused with that reason rather than
+  scored, which is a smaller claim and not a better one: see
+  [VALIDATION.md](VALIDATION.md) for the before-and-after on identical
+  simulations. Switching the reader to unbound instead would score better and
+  would be fitting the meaning of the data to the model; the basis has to come
+  from a source, which is what `rattus ingest` is for.
 - **A releaser's fold change is amplified by a small basal concentration.**
   Reverse transport is modelled as a fraction of the carrier's own maximal
   rate, which is right -- an absolute efflux rate makes the same releaser

@@ -221,6 +221,101 @@ audit and into every report. `rattus describe` states whether disposition came
 from the textbook priors or from a fit, against how many observations, and at
 what cross-validated error.
 
+## A correct mechanism that made the score worse
+
+Intraperitoneal dosing reused the oral absorption rate constant, which is the
+wrong barrier: the peritoneum is a single mesothelial layer over vascularised
+serosa, with no mucus, no enterocyte tight junctions and no transit. For
+amphetamine the oral constant is 0.28 per hour, so under seven per cent of an
+intraperitoneal dose was absorbed by fifteen simulated minutes, and a releasing
+dose moved striatal dopamine less than a blocking dose of cocaine. Replacing it
+with a serosal rate, capped by perfusion of the depot, puts intraperitoneal
+absorption half-lives at 1.5 to 7 minutes.
+
+Scored against the corpus, on 150 simulations each side with nothing else
+changed, that correction makes every summary slightly worse:
+
+| | oral constant | serosal constant |
+|---|---|---|
+| median fold error | 2.20x | 2.26x |
+| within 2x | 45% | 44% |
+| within 3x | 68% | 66% |
+| sign agreement | 92% | 90% |
+| dialysis median fold | 2.12x | 2.22x |
+| pk median fold | 2.53x | 2.60x |
+
+The change is kept, and the reasoning matters more than the table. A
+two-and-a-half-hour absorption half-life for an injected dose is not a
+calibration choice that a summary statistic can ratify; it is a wrong barrier,
+and the project's rule about rejecting a fit that generalises worse than its
+prior is about *fitted relationships*, not about keeping an indefensible
+mechanism because something downstream has adapted to it.
+
+What the result does say is where the next defect is. The movement is small --
+0.06x on a 2.2x median, one to two points on the fractions -- and it is uniform
+in sign, which is what compensation looks like: raising exposure to its correct
+level makes a downstream error that was partly hidden by low exposure show
+through. The dialysis rows are fold changes and so immune to the plasma
+basis problem described below, and they moved too, which places the
+compensating error in the transmitter response rather than in the reference
+data. It is the releaser magnitude: amphetamine's measured striatal dopamine
+rise is about thirteen-fold and the model gives 1.1-fold, while its cortical
+rise is 37-fold against a measured single-digit one. One gain cannot be wrong
+in both directions, so the next thing to build is a translocation cycle in
+which reverse transport saturates, not a re-tuned coefficient.
+
+## An absolute concentration needs to say whether it is total or unbound
+
+This corpus refuses a row that does not state its basis, its window, its
+strain and its route, because a number without them cannot be compared with a
+simulation. It was missing a fifth: for an absolute plasma concentration,
+whether the number is total or unbound. The two differ by the free fraction,
+which for the compounds here is five- to twenty-fold.
+
+The `pk.cmax_plasma` rows turn out to be on the wrong side of that. Taking each
+row's own dose and the compound's physiology-derived steady-state volume, and
+comparing the row with the concentration each interpretation implies, over all
+fifteen rows:
+
+| interpretation | median row / implied |
+|---|---|
+| total plasma | 0.14 |
+| unbound plasma | 0.92 |
+
+The reader compares them with total plasma concentration. Under that reading
+the rows sit sevenfold low across chemically unrelated compounds; read as
+unbound they line up to within eight per cent. The free fraction used in that
+arithmetic is fitted against the corpus's own measured `pk.fu_plasma` rows and
+cross-validated separately, so the comparison is not circular.
+
+The resolution is *not* to switch the reader to unbound. Choosing whichever
+interpretation scores better is the same error as tuning a gain against the
+endpoint it is scored on, one level up: it would fit the meaning of the data to
+the model. These are hand-entered consensus values tagged `NOMINAL`, their
+binding basis was never recorded, and it cannot be recovered from the numbers.
+So an absolute concentration row whose binding basis is unstated is reported
+out of scope with that reason, exactly as an endpoint with no mechanism is, and
+`rattus ingest` is the way to supply rows that state it.
+
+The consequence is measured against the *same 150 simulations*, reused from
+cache, so the model is byte-identical on both sides and only the scoring
+differs:
+
+| | rows scored as total | rows refused |
+|---|---|---|
+| pk median fold error | 2.60x | 1.69x |
+| pk within 2x | 44% | 53% |
+| pk scored / out of scope | 79 / 8 | 64 / 23 |
+| dialysis median fold | 2.22x | 2.22x |
+| headline median fold | 2.26x | 2.17x |
+
+**None of that is an improvement in the model.** Fifteen uninterpretable
+comparisons stopped being counted, the dialysis domain did not move because it
+has no absolute-concentration rows, and the organism computes exactly what it
+computed before. It is recorded this way round so the number can never be
+quoted as progress: a score that rises because a measurement was withdrawn is
+a smaller claim than the one it replaced, not a larger one.
+
 ## What is not simulated, and is still reported
 
 An endpoint the organism has no mechanism for is reported as out of scope with

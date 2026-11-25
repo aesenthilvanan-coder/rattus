@@ -214,10 +214,37 @@ def _panel_targets() -> set[str]:
     return set(TARGETS)
 
 
+#: Absolute-concentration measures, which cannot be scored unless the
+#: observation says whether its number is the total or the unbound
+#: concentration.  See :data:`UNSTATED_BINDING_BASIS`.
+CONCENTRATION_MEASURES = frozenset({"cmax_plasma"})
+
+UNSTATED_BINDING_BASIS = (
+    "the observation gives an absolute plasma concentration but does not say "
+    "whether it is the total or the unbound concentration, and the two differ "
+    "by the free fraction -- five- to twentyfold for these compounds. Read as "
+    "total, this corpus's hand-entered Cmax rows sit about sevenfold below "
+    "what their own doses and physiology-derived volumes imply; read as "
+    "unbound they agree to within a tenth. Choosing the reading that scores "
+    "better would be fitting the meaning of the data to the model, so the row "
+    "is refused until a source states its basis: `rattus ingest` supplies "
+    "rows that do"
+)
+
+
 def read_pk(t, v, obs):
     m = obs.measure
     if m == "cmax_plasma":
-        return _need(t.exposure.get("plasma_cmax_uM"), "plasma Cmax")
+        cmax = _need(t.exposure.get("plasma_cmax_uM"), "plasma Cmax")
+        if obs.binding_basis == "unbound":
+            # The peak unbound concentration, not the unbound concentration at
+            # the end of the run: protein binding is linear here, so it is the
+            # peak total times the free fraction.
+            fu = (t.disposition or {}).get("fu_plasma")
+            if not fu:
+                raise OutOfScope("no free fraction to convert Cmax to unbound")
+            return cmax * float(fu)
+        return cmax
     if m == "half_life":
         return _terminal_half_life(t)
     if m == "kp_uu_brain":
@@ -459,6 +486,13 @@ RANK_ONLY = {
 
 
 def reader_for(obs: InVivoObs) -> Reader:
+    # Refused here rather than inside the reader, so that the refusal is
+    # visible before any simulation is scheduled, the same way an endpoint with
+    # no mechanism is.  The row is unscoreable because of what it fails to say,
+    # not because of anything the simulation did.
+    if (obs.measure in CONCENTRATION_MEASURES and obs.basis == "absolute"
+            and not obs.binding_basis):
+        raise OutOfScope(UNSTATED_BINDING_BASIS)
     if obs.endpoint in READERS:
         return READERS[obs.endpoint]
     if obs.domain in READERS:

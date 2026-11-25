@@ -1201,3 +1201,77 @@ def test_a_task_is_never_reported_twice(monkeypatch):
         assert set(results) | set(errors) == {k for k, _ in tasks}
         assert not errors, errors
         assert results == {str(i): i * 2 for i in range(8)}
+
+
+def test_an_absolute_concentration_without_a_binding_basis_is_refused():
+    """Total and unbound differ by the free fraction, so the row must say which.
+
+    The corpus already refuses a number that does not state its basis, its
+    window, its strain and its route.  An absolute plasma concentration needs a
+    fifth thing: whether it is the total concentration or the unbound one.  For
+    the compounds here those differ five- to twentyfold, which is larger than
+    any error this model is trying to resolve, so an unstated basis makes the
+    row unscoreable rather than merely uncertain.
+    """
+    from rattus.data.literature import CORPUS
+
+    cmax = [o for o in CORPUS if o.measure in twin.CONCENTRATION_MEASURES]
+    assert cmax, "no absolute-concentration rows left to check"
+    for obs in cmax:
+        if obs.binding_basis:
+            continue
+        try:
+            twin.reader_for(obs)
+        except twin.OutOfScope as exc:
+            assert "total or the unbound" in str(exc), str(exc)
+        else:
+            raise AssertionError(
+                f"{obs.compound}/{obs.endpoint} was scored although its row "
+                "does not say whether it is total or unbound")
+
+
+def test_the_cmax_rows_are_not_total_plasma_concentrations():
+    """The finding itself, locked so it cannot be quietly reinterpreted.
+
+    Each row's own dose and the compound's physiology-derived steady-state
+    volume imply a concentration.  Compared with that, the hand-entered Cmax
+    rows sit about sevenfold low if they are read as total plasma and agree to
+    within a tenth if they are read as unbound.  The free fraction in that
+    arithmetic is fitted to the corpus's own measured ``pk.fu_plasma`` rows and
+    cross-validated separately, so this is not circular.
+
+    The temptation this guards against is switching the reader to unbound
+    because that scores better, which is fitting the meaning of the data to the
+    model.  The rows are hand-entered consensus values whose basis was never
+    recorded; the test asserts the ambiguity is real, so the resolution has to
+    come from a source.
+    """
+    import statistics
+
+    from rattus.calibrate import _compounds
+    from rattus.data.literature import CORPUS
+    from rattus.engines.pharmacokinetics import V_FRACTION, derive_disposition
+
+    rows = [o for o in CORPUS
+            if o.endpoint == "pk.cmax_plasma" and o.basis == "absolute"]
+    assert len(rows) >= 10, len(rows)
+
+    cm = _compounds(sorted({o.compound for o in rows}))
+    as_total, as_unbound = [], []
+    for obs in rows:
+        c = cm.get(obs.compound)
+        if c is None:
+            continue
+        d = derive_disposition(c)
+        vss = V_FRACTION.get("plasma", 0.031) + sum(
+            V_FRACTION.get(t, 0.0) * kp for t, kp in d.kp.items())
+        implied_total = (obs.dose_mg_kg * 1000.0 / c.mw) / vss
+        as_total.append(obs.value / implied_total)
+        as_unbound.append(obs.value / (implied_total * d.fu_plasma))
+
+    med_total = statistics.median(as_total)
+    med_unbound = statistics.median(as_unbound)
+    # read as total they are far too low; read as unbound they line up
+    assert med_total < 0.35, med_total
+    assert 0.5 < med_unbound < 2.0, med_unbound
+    assert med_unbound / med_total > 3.0, (med_total, med_unbound)

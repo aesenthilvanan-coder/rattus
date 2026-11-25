@@ -107,6 +107,15 @@ class InVivoObs:
     note: str = ""
     #: free-form assay conditions that change the number materially
     conditions: tuple[str, ...] = ()
+    #: For an *absolute* concentration, whether the number is the total
+    #: concentration in the matrix or the unbound one.  Empty means unstated,
+    #: and an unstated binding basis makes an absolute concentration
+    #: unscoreable rather than merely uncertain: the two differ by the free
+    #: fraction, which for the compounds in this corpus is five- to
+    #: twenty-fold, so reading one as the other is a larger error than any
+    #: this model is trying to resolve.  Ratios and fold changes do not need
+    #: it, because the factor cancels.
+    binding_basis: str = ""
 
     def __post_init__(self) -> None:
         if self.basis not in BASES:
@@ -128,6 +137,11 @@ class InVivoObs:
             raise ValueError(f"{self.compound}/{self.endpoint}: units are required")
         if self.dose_mg_kg < 0:
             raise ValueError(f"{self.compound}: negative dose")
+        if self.binding_basis not in ("", "total", "unbound"):
+            raise ValueError(
+                f"{self.compound}/{self.endpoint}: binding_basis "
+                f"{self.binding_basis!r} is not one of 'total', 'unbound' or "
+                "'' for unstated")
 
     # -- derived views ----------------------------------------------------
     @property
