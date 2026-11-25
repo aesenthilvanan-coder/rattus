@@ -821,7 +821,7 @@ def test_the_solver_is_never_asked_to_keep_its_internal_steps():
     """`solve_ivp` must always be given `t_eval`.
 
     With neither ``t_eval`` nor ``dense_output``, SciPy returns every internal
-    step it took.  At 729 states and a stiff macro step that needs tens of
+    step it took.  At 717 states and a stiff macro step that needs tens of
     thousands of them, that array alone reaches gigabytes -- transient, but
     large enough that the out-of-memory killer ends the process, which on a
     shared machine looks like an unrelated test failing at random.  Only the
@@ -852,7 +852,7 @@ def test_the_recorded_trajectory_cannot_grow_without_bound():
 
     Every snapshot copies the whole state vector, so duration times record
     rate times state size is a real allocation: twenty hertz over six
-    simulated hours would be 432,000 copies of 729 doubles.  The orchestrator
+    simulated hours would be 432,000 copies of 717 doubles.  The orchestrator
     caps the number of snapshots instead and reports the rate it actually
     used, so a reader comparing two runs can see that their time resolution
     differs rather than guessing.

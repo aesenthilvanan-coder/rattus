@@ -37,7 +37,7 @@ class Invariant:
 
 
 #: Most state-vector snapshots a single run will keep.  Four thousand points
-#: is finer than any plot resolves and, at 729 states, costs about 23 MB --
+#: is finer than any plot resolves and, at 717 states, costs about 23 MB --
 #: two orders of magnitude below what an uncapped 20 Hz run over several
 #: simulated hours would hold.
 MAX_HISTORY_POINTS = 4000
@@ -249,7 +249,7 @@ class Orchestrator:
             "jac_sparsity": jac_sparsity}
         # Every snapshot is a copy of the *whole* state vector, so the history
         # grows as duration x record_hz x n_states.  At the default 20 Hz, a
-        # six-hour run would store 432,000 copies of 729 doubles -- about
+        # six-hour run would store 432,000 copies of 717 doubles -- about
         # 2.5 GB -- to produce a report that plots a few hundred points.  The
         # rate is therefore capped by a point budget rather than trusted: a
         # short run keeps the resolution it asked for, and a long one is
@@ -281,7 +281,7 @@ class Orchestrator:
                     # Only the end of the interval is wanted, and asking for
                     # only that is what keeps the run's memory bounded.  With
                     # neither `t_eval` nor `dense_output`, SciPy still returns
-                    # every internal step it took: at 729 states and a stiff
+                    # every internal step it took: at 717 states and a stiff
                     # interval that needs tens of thousands of steps, `sol.y`
                     # alone reaches gigabytes, which is transient but real --
                     # it was the largest single allocation in the package and

@@ -147,7 +147,7 @@ The organism *declares* 515 receptor populations, 64 cell populations, 51
 circuit nodes and 11 transmitter pools. A naive formulation of that is well
 over two thousand differential equations, and an implicit method would then
 spend two thousand derivative evaluations refreshing one Jacobian. The
-integrated model actually hands the solver **729** state variables, and most
+integrated model actually hands the solver **717** state variables, and most
 of the reduction is exact rather than approximate.
 
 **Receptor populations are partitioned, not truncated.** `ReceptorEngine._partition`

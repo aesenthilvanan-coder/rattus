@@ -63,7 +63,7 @@ python scripts/run_suite.py                     # same suite, bounded memory
 The suite used to be killed by the out-of-memory killer, at a different test
 each time. The cause was not a leak: `solve_ivp` was called with neither
 `t_eval` nor `dense_output`, so SciPy returned every internal step it took, and
-at 729 states a stiff interval produced a transient of several gigabytes --
+at 717 states a stiff interval produced a transient of several gigabytes --
 when the only thing ever read from it was the final column. The heaviest test
 now peaks at under 100 MB. `RATTUS_TEST_RSS=1 python -m pytest tests -q -s`
 prints resident size after every test if you want to watch it.
@@ -122,17 +122,17 @@ Counted from the code, not claimed:
 | modelled genes / gene-population pairs | **32 / 86** |
 | behavioural states in the ethogram | **19** |
 | engines assembled at integrated resolution | **13** |
-| state variables, integrated resolution | **729** |
+| state variables, integrated resolution | **717** |
 | provenance-tagged parameters | **182** (47 measured, 30 nominal, 105 assumed) |
 
 Resolution selects which of that is assembled:
 
 | resolution | engines | state variables | 3 min of simulation |
 |---|---|---|---|
-| `molecular` | 2 | 177 | 0.3 s |
-| `cellular` | 4 | 477 | — |
-| `organ` | 8 | 570 | 50 s |
-| `integrated` | 13 | 729 | 22 s |
+| `molecular` | 2 | 165 | 0.3 s |
+| `cellular` | 4 | 465 | — |
+| `organ` | 8 | 558 | 50 s |
+| `integrated` | 13 | 717 | 22 s |
 
 ## Numbers this build actually produces
 

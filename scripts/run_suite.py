@@ -5,7 +5,7 @@ This exists because the suite was being killed by the out-of-memory killer in
 a different test each run, which is the worst kind of failure: it looks like a
 defect in whichever innocent test happened to be executing.  The cause was an
 unbounded allocation in the integrator -- ``solve_ivp`` returning every
-internal step it took, several gigabytes of it at 729 states, when only the
+internal step it took, several gigabytes of it at 717 states, when only the
 final column was ever read -- and that is fixed at the source, so the suite
 now peaks well under a gigabyte.
 
