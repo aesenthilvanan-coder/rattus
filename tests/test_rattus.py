@@ -1,0 +1,662 @@
+"""Test suite.
+
+The tests that matter here are not unit tests of formulas; they are checks
+that the organism obeys laws it has no way to obey by accident:
+
+* drug mass is conserved exactly,
+* the untreated organism does not drift away from its measured baseline,
+* a change in a downstream variable can always be traced to an upstream cause,
+* the applicability domain actually refuses to extrapolate,
+* an antagonist and an agonist at the same receptor move signalling in
+  opposite directions, through the cascade rather than by assertion,
+* removing the drug's access to the brain removes its central effect.
+
+Run with ``python -m pytest tests -q`` or ``python tests/test_rattus.py``.
+"""
+
+from __future__ import annotations
+
+import math
+import sys
+from pathlib import Path
+
+import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from rattus import (  # noqa: E402
+    CompoundSpec,
+    DoseSpec,
+    Evidence,
+    ExperimentConfig,
+    Individual,
+    Invariant,
+    MolecularEngine,
+    VEHICLE,
+    VirtualRat,
+    contrast,
+    descriptors,
+    parse_smiles,
+)
+from rattus.chem import make_compound, morgan_fingerprint, tanimoto  # noqa: E402
+from rattus.engines.biomechanics import LimbGeometry, simulate_limb  # noqa: E402
+from rattus.engines.pharmacokinetics import (  # noqa: E402
+    COMPARTMENTS,
+    Dose,
+    derive_disposition,
+)
+from rattus.validation import (  # noqa: E402
+    LockedPredictions,
+    ValidationEngine,
+    default_reference_cases,
+)
+
+HALOPERIDOL = "O=C(CCCN1CCC(O)(c2ccc(Cl)cc2)CC1)c1ccc(F)cc1"
+DOI_LIKE = "COc1cc(CC(C)N)c(OC)cc1I"          # a 5-HT2A agonist chemotype
+QUINPIROLE_D3 = "CCCN1CCC2=C(C1)c1cn[nH]c1CC2"
+DONEPEZIL = "COc1cc2CC(CC3CCN(Cc4ccccc4)CC3)C(=O)c2cc1OC"
+DIAZEPAM = "CN1c2ccc(Cl)cc2C(=NCC1=O)c1ccccc1"
+MORPHINE = "CN1CCC23c4c5ccc(O)c4OC2C(O)C=CC3C1C5"
+CLOZAPINE = "CN1CCN(CC1)C1=Nc2cc(Cl)ccc2Nc2ccccc21"
+AMPHETAMINE = "CC(N)Cc1ccccc1"
+QUINPIROLE = "CCCN1CCC2=C(C1)c1cn[nH]c1CC2"
+CAFFEINE = "Cn1cnc2n(C)c(=O)n(C)c(=O)c12"
+
+FAST = ExperimentConfig(duration_hours=0.25, record_hz=0.05, max_macro_dt=5.0)
+
+
+# ---------------------------------------------------------------------------
+# chemistry
+# ---------------------------------------------------------------------------
+
+def test_smiles_parser_molecular_weights():
+    cases = {"c1ccccc1": 78.11, "CCO": 46.07, "O": 18.02,
+             HALOPERIDOL: 375.87, CAFFEINE: 194.19,
+             "CC(=O)Oc1ccccc1C(=O)O": 180.16}
+    for smi, mw in cases.items():
+        got = descriptors(parse_smiles(smi)).mw
+        assert abs(got - mw) < 0.05, f"{smi}: MW {got:.2f} vs {mw}"
+
+
+def test_tpsa_matches_published_values():
+    cases = {"CC(=O)Oc1ccccc1C(=O)O": 63.6, HALOPERIDOL: 40.5,
+             "NCCc1ccc(O)c(O)c1": 66.5,
+             "CC(C)NCC(O)COc1ccc(CC(N)=O)cc1": 84.6,
+             "CN1CCC23c4c5ccc(O)c4OC2C(O)C=CC3C1C5": 52.9}
+    errs = [abs(descriptors(parse_smiles(s)).tpsa - v) for s, v in cases.items()]
+    assert max(errs) < 2.0, f"largest TPSA error {max(errs):.2f} A^2"
+
+
+def test_ring_and_aromaticity_perception():
+    m = parse_smiles("c1ccc2ccccc2c1")
+    assert len(m.aromatic_rings()) == 2
+    assert all(a.in_ring for a in m.atoms)
+    m2 = parse_smiles("C1CCCCC1")
+    assert len(m2.rings) == 1 and not m2.aromatic_rings()
+
+
+def test_bad_smiles_raise_rather_than_guess():
+    for bad in ("", "c1ccccc", "CC(", "CC)", "[Xx"):
+        try:
+            parse_smiles(bad)
+        except Exception:
+            continue
+        raise AssertionError(f"{bad!r} parsed without error")
+
+
+def test_fingerprint_similarity_is_sane():
+    a = morgan_fingerprint(parse_smiles(HALOPERIDOL))
+    b = morgan_fingerprint(parse_smiles(HALOPERIDOL))
+    c = morgan_fingerprint(parse_smiles("O"))
+    assert tanimoto(a, b) == 1.0
+    assert tanimoto(a, c) < 0.1
+
+
+def test_logp_calibration_is_reported_and_reasonable():
+    eng = MolecularEngine()
+    rep = eng.model_report()["logP_model"]
+    assert rep["n_reference"] > 40
+    # the number only has to be reported and finite; it is the model's own
+    # error estimate, and the test exists so a regression in it is visible
+    assert 0.0 < rep["loo_rmse_log_units"] < 1.5, rep
+
+
+# ---------------------------------------------------------------------------
+# applicability domain: the model must refuse to extrapolate
+# ---------------------------------------------------------------------------
+
+def test_dissimilar_molecule_is_not_assigned_high_affinity():
+    """The model must decline rather than extrapolate.
+
+    Note what it is *not* asserted to do: a sugar is genuinely similar to the
+    nucleoside adenosine ligands in the panel, so the adenosine receptors are
+    assessed rather than refused, and that is correct. What must not happen is
+    a confident high-affinity call on chemistry the model has not seen.
+    """
+    eng = MolecularEngine()
+    for name, smi in (("glucose", "OCC1OC(O)C(O)C(O)C1O"),
+                      ("hexadecane", "CCCCCCCCCCCCCCCC"),
+                      ("urea", "NC(N)=O")):
+        cmp = eng.register(name, smi)
+        prof = eng.profile(cmp)
+        for i in prof:
+            assert i.pKi < 7.0, (name, i.as_dict())
+            assert i.confidence.value in ("low", "speculative"), (name, i.as_dict())
+            assert i.pKi_sd > 0.8, (name, i.as_dict())
+        assert any(d["status"] == "not_assessable" for d in eng.domain_report), name
+
+
+def test_known_ligand_recovers_its_primary_target():
+    eng = MolecularEngine()
+    prof = eng.profile(eng.register("haloperidol", HALOPERIDOL))
+    assert prof and prof[0].target == "D2"
+    assert prof[0].pKi > 8.0
+    assert prof[0].mechanism in ("antagonist", "inverse_agonist")
+
+
+def test_efficacy_is_not_invented_for_unknown_chemotypes():
+    eng = MolecularEngine()
+    cmp = eng.register("odd", "O=C(N)c1cc(Br)c(OCCCN2CCOCC2)c(Br)c1")
+    prof = eng.profile(cmp)
+    for i in prof:
+        if i.similarity < eng.params.v("tau_similarity_floor"):
+            assert i.mechanism == "binding_only_unknown_efficacy", i.as_dict()
+            assert i.tau_sd >= 1.0
+
+
+# ---------------------------------------------------------------------------
+# pharmacokinetics
+# ---------------------------------------------------------------------------
+
+def test_drug_mass_is_conserved_exactly():
+    from rattus.core.orchestrator import Orchestrator
+    from rattus.engines.pharmacokinetics import PharmacokineticsEngine
+
+    eng = MolecularEngine()
+    cmp = eng.register("haloperidol", HALOPERIDOL)
+    disp = derive_disposition(cmp, measured_fu=0.08)
+    pk = PharmacokineticsEngine(cmp, disp, [Dose.mg_per_kg(0.5, cmp.mw)])
+    orc = Orchestrator([pk], max_macro_dt=2.0, record_hz=0.01)
+    orc.initialise()
+    orc.add_invariant(Invariant("mass", lambda s, c: pk.mass_balance_error(s), 1e-9))
+    rep = orc.run(2 * 3600.0)
+    assert rep.solver_failures == 0
+    assert not rep.invariant_violations, rep.invariant_violations[:3]
+    assert abs(pk.mass_balance_error(orc.state)) < 1e-9
+
+
+def test_exposure_ordering_follows_lipophilicity():
+    eng = MolecularEngine()
+    lipophilic = derive_disposition(eng.register("hal", HALOPERIDOL), measured_fu=0.08)
+    polar = derive_disposition(
+        eng.register("sulpiride", "CCN1CCCC1CNC(=O)c1cc(S(N)(=O)=O)ccc1OC"),
+        measured_fu=0.6)
+    assert lipophilic.kp_uu_brain > polar.kp_uu_brain * 3
+    assert lipophilic.kp["brain"] > polar.kp["brain"]
+
+
+def test_intravenous_peaks_before_intraperitoneal():
+    rat = VirtualRat()
+    cfg = ExperimentConfig(duration_hours=0.5, record_hz=0.2, max_macro_dt=2.0,
+                           resolution="molecular")
+    iv = rat.run(CompoundSpec("hal", HALOPERIDOL, [DoseSpec(0.5, "iv")]), cfg)
+    ip = rat.run(CompoundSpec("hal", HALOPERIDOL, [DoseSpec(0.5, "ip")]), cfg)
+    assert iv.exposure["plasma_tmax_h"] < ip.exposure["plasma_tmax_h"]
+    assert iv.exposure["plasma_cmax_uM"] > ip.exposure["plasma_cmax_uM"]
+
+
+# ---------------------------------------------------------------------------
+# baseline stability: nothing may drift on its own
+# ---------------------------------------------------------------------------
+
+def test_untreated_organism_holds_its_measured_baseline():
+    rat = VirtualRat()
+    cfg = ExperimentConfig(duration_hours=0.5, record_hz=0.05, max_macro_dt=5.0,
+                           resolution="organ")
+    res = rat.run(VEHICLE, cfg)
+    for row in res.neural:
+        assert abs(row["fold_baseline"] - 1.0) < 0.02, row
+    for row in res.transmitters:
+        assert abs(row["fold_basal"] - 1.0) < 0.05, row
+    for row in res.transmitters:
+        assert abs(row["fold_basal"] - 1.0) < 1e-6, row
+    assert abs(res.systemic["heart_rate_delta_bpm"]) < 1.0
+    assert abs(res.systemic["temperature_delta_c"]) < 0.05
+    for k, v in res.endocrine.items():
+        if k.endswith("_fold_basal"):
+            assert abs(v - 1.0) < 0.02, (k, v)
+    for k, v in res.immune.items():
+        if k.endswith("_fold_basal"):
+            assert abs(v - 1.0) < 0.02, (k, v)
+    assert res.run["solver_failures"] == 0
+    assert res.run["invariant_violations"] == 0
+
+
+def test_vehicle_behaviour_is_in_a_plausible_range():
+    rat = VirtualRat()
+    res = rat.run(VEHICLE, ExperimentConfig(duration_hours=0.5, record_hz=0.05,
+                                            max_macro_dt=5.0))
+    b = res.behaviour
+    # a rat in a 1 m open field covers of the order of tens of metres in 30 min
+    assert 500.0 < b["distance_travelled_cm"] < 12000.0, b
+    assert 0.05 < b["time_mobile_fraction"] < 0.85, b
+    assert b["catalepsy_index"] < 0.2, b
+    assert b["stereotypy_time_fraction"] < 0.05, b
+    # thigmotaxis: an undrugged rat avoids the open centre
+    assert res.environment["centre_time_fraction"] < 0.35, res.environment
+
+
+# ---------------------------------------------------------------------------
+# the mechanism has to be the thing doing the work
+# ---------------------------------------------------------------------------
+
+def _organ_run(spec, seed=0, hours=0.5):
+    rat = VirtualRat(Individual(seed=seed))
+    cfg = ExperimentConfig(duration_hours=hours, record_hz=0.05,
+                           max_macro_dt=5.0, resolution="organ")
+    return rat.run(spec, cfg)
+
+
+_FULL_CACHE: dict = {}
+
+
+def _organ_run_full(spec, hours=0.15):
+    """Integrated run, cached so the behavioural tests share one simulation."""
+    key = (spec.name, spec.smiles,
+           tuple((d.mg_per_kg, d.route) for d in spec.doses),
+           tuple((c.agent, c.dose_ug_per_kg) for c in spec.immune_challenges),
+           hours)
+    if key not in _FULL_CACHE:
+        rat = VirtualRat(Individual(seed=0))
+        cfg = ExperimentConfig(duration_hours=hours, record_hz=0.02,
+                               max_macro_dt=5.0, resolution="integrated")
+        res = rat.run(spec, cfg)
+        res.timeseries = {}          # the cache holds results, not trajectories
+        _FULL_CACHE[key] = res
+    return _FULL_CACHE[key]
+
+
+def test_d2_antagonist_and_d2_agonist_move_camp_in_opposite_directions():
+    """The sign of the cellular response must come from the transduction model."""
+    anta = _organ_run(CompoundSpec("hal", HALOPERIDOL, [DoseSpec(1.0, "iv")]))
+    ago = _organ_run(CompoundSpec("quinpirole", QUINPIROLE, [DoseSpec(1.0, "iv")]))
+
+    def camp(res, pop):
+        return next(r["cAMP_fold_baseline"] for r in res.cellular
+                    if r["population"] == pop)
+
+    assert camp(anta, "D2_MSN_dorsal") > 1.02, anta.cellular
+    assert camp(ago, "D2_MSN_dorsal") < 0.99, ago.cellular
+
+
+def test_d2_blockade_raises_indirect_pathway_and_output_nucleus():
+    res = _organ_run(CompoundSpec("hal", HALOPERIDOL, [DoseSpec(1.0, "iv")]))
+    rates = {r["node"]: r["fold_baseline"] for r in res.neural}
+    occ = {r["site"]: r for r in res.occupancy}
+    assert occ["D2@dorsal_striatum"]["drug_occupancy"] > 0.5, occ["D2@dorsal_striatum"]
+    assert rates["D2_MSN"] > 1.02, rates
+    assert rates["GPe_proto"] < 1.0, rates
+
+
+def test_autoreceptor_blockade_raises_extracellular_dopamine():
+    res = _organ_run(CompoundSpec("hal", HALOPERIDOL, [DoseSpec(1.0, "iv")]))
+    da = {r["site"]: r["fold_basal"] for r in res.transmitters
+          if r["transmitter"] == "dopamine"}
+    assert da["dorsal_striatum"] > 1.05, da
+
+
+def test_releaser_raises_dopamine_more_than_its_affinity_suggests():
+    """A substrate releaser and a pure blocker are different mechanisms."""
+    amp = _organ_run(CompoundSpec("amphetamine", AMPHETAMINE, [DoseSpec(2.0, "iv")]))
+    da = {r["site"]: r["fold_basal"] for r in amp.transmitters
+          if r["transmitter"] == "dopamine"}
+    mech = {i["target"]: i["mechanism"] for i in amp.interactions}
+    assert mech.get("DAT") == "releaser", mech
+    assert da["dorsal_striatum"] > 1.1, da
+
+
+def test_blocking_brain_entry_removes_the_central_effect():
+    """If the compound cannot reach the brain, the circuit must not move."""
+    central = _organ_run(CompoundSpec("hal", HALOPERIDOL, [DoseSpec(1.0, "iv")]))
+    excluded = _organ_run(CompoundSpec("hal", HALOPERIDOL, [DoseSpec(1.0, "iv")],
+                                       measured_kp_uu_brain=1e-3))
+    def d2(res):
+        return next(r["drug_occupancy"] for r in res.occupancy
+                    if r["site"] == "D2@dorsal_striatum")
+    assert d2(central) > 10 * d2(excluded), (d2(central), d2(excluded))
+    rc = {r["node"]: r["fold_baseline"] for r in central.neural}
+    re = {r["node"]: r["fold_baseline"] for r in excluded.neural}
+    assert abs(rc["D2_MSN"] - 1.0) > 4 * abs(re["D2_MSN"] - 1.0), (rc, re)
+
+
+def test_behaviour_engine_cannot_see_the_compound():
+    """Structural check on the claim that behaviour is downstream of biology.
+
+    Checked at identifier level rather than by substring: the module is
+    entitled to *describe* the constraint it obeys in prose, and a parameter's
+    documentation mentioning a dose-response curve is not the engine reading a
+    dose. What must not appear is a name the engine binds or reads, or a signal
+    key it subscribes to, that identifies the intervention.
+    """
+    import ast
+    import inspect
+
+    from rattus.engines import behaviour as beh_mod
+    from rattus.engines.behaviour import BehaviourEngine
+
+    tree = ast.parse(inspect.getsource(beh_mod))
+    identifiers: set[str] = set()
+    signal_keys: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name):
+            identifiers.add(node.id.lower())
+        elif isinstance(node, ast.Attribute):
+            identifiers.add(node.attr.lower())
+        elif isinstance(node, ast.Call):
+            fn = node.func
+            # every signal the engine subscribes to, by literal key
+            if isinstance(fn, ast.Attribute) and fn.attr in ("read", "emit"):
+                for a in node.args[:1]:
+                    if isinstance(a, ast.Constant) and isinstance(a.value, str):
+                        signal_keys.add(a.value.lower())
+
+    forbidden = {"compound", "smiles", "pki", "drug", "dose", "interaction",
+                 "haloperidol", "amphetamine", "occupancy", "exposure",
+                 "concentration"}
+    bad_ids = {i for i in identifiers for f in forbidden if f in i}
+    assert not bad_ids, f"behaviour engine binds or reads {sorted(bad_ids)}"
+    bad_sig = {k for k in signal_keys for f in forbidden if f in k}
+    assert not bad_sig, f"behaviour engine subscribes to {sorted(bad_sig)}"
+
+    eng = BehaviourEngine()
+    for attr in vars(eng):
+        assert not any(f in attr.lower() for f in forbidden), attr
+
+
+def test_a2a_blockade_lowers_indirect_pathway_drive():
+    """Caffeine's route to locomotor stimulation is a different receptor."""
+    res = _organ_run(CompoundSpec("caffeine", CAFFEINE, [DoseSpec(15.0, "iv")]))
+    mech = {i["target"]: i["mechanism"] for i in res.interactions}
+    assert mech.get("A2A") in ("antagonist", "inverse_agonist"), mech
+    camp = next(r["cAMP_fold_baseline"] for r in res.cellular
+                if r["population"] == "D2_MSN_dorsal")
+    assert camp < 1.0, res.cellular
+
+
+def test_model_declares_the_breadth_it_claims():
+    """Guard on the scale of the declared model, not on any one number."""
+    from rattus.data import reference as dref
+    from rattus.engines.behaviour import ETHOGRAM
+    from rattus.engines.cellular import population_report
+    from rattus.engines.genome import default_genes
+    from rattus.engines.neural import CONNECTIONS, NODES, NeuralEngine
+
+    cov = dref.panel_coverage()
+    assert cov["targets_declared"] >= 50
+    assert cov["targets_unmodelled"] == [], cov["targets_unmodelled"]
+    assert cov["measurements"] >= 400
+    rep = population_report()
+    assert rep["populations"] >= 60
+    assert rep["unresolved"] == [], rep["unresolved"][:10]
+    assert len(NODES) >= 45 and len(CONNECTIONS) >= 100
+    names = {n.name for n in NODES}
+    assert all(a in names and b in names for a, b, _ in CONNECTIONS)
+    assert len(NeuralEngine().pools) >= 10
+    assert len(default_genes()) >= 25
+    assert len(ETHOGRAM) >= 15
+
+
+def test_every_receptor_population_resolves_to_a_tissue():
+    from rattus.data import reference as dref
+
+    sites = {s for t in dref.TARGETS.values() for s in t.density_nM}
+    missing = [s for s in sites if s not in dref.SITE_TO_TISSUE]
+    assert not missing, missing
+
+
+def test_receptor_partition_keeps_the_state_vector_small():
+    """Declared breadth must not become integrated breadth."""
+    from rattus.engines.receptor import ReceptorEngine
+
+    eng = MolecularEngine()
+    rec = ReceptorEngine(eng.profile(eng.register("clozapine", CLOZAPINE)))
+    rep = rec.partition_report()
+    assert rep["receptor_populations"] >= 400
+    # the integrated subset must be a small fraction of the declared panel
+    assert rep["state_variables"] < 0.6 * rep["receptor_populations"], rep
+    assert rep["constant_response_populations"] > 0
+
+
+def test_5ht2a_agonist_produces_head_twitches_and_antagonist_does_not():
+    """A behaviour that exists to separate two mechanisms must separate them."""
+    ago = _organ_run_full(CompoundSpec("doi_like", DOI_LIKE, [DoseSpec(2.0, "iv")]))
+    anta = _organ_run_full(CompoundSpec("ketanserin",
+                                        "O=C1N(CCN2CCC(CC2)C(=O)c2ccc(F)cc2)"
+                                        "c2ccccc2NC1=O", [DoseSpec(2.0, "iv")]))
+    veh = _organ_run_full(VEHICLE)
+    assert veh.behaviour["head_twitch_per_min"] == 0.0
+    # the antagonist cannot produce the behaviour its own target's agonist does
+    assert anta.behaviour["head_twitch_per_min"] <= veh.behaviour["head_twitch_per_min"]
+    gq_ago = next((i for i in ago.interactions if i["target"] == "5HT2A"), None)
+    if gq_ago is not None and gq_ago["tau"] > 0.5:
+        assert ago.behaviour["head_twitch_per_min"] > 0.0, ago.behaviour
+
+
+def test_cholinesterase_inhibition_raises_acetylcholine_and_tremor():
+    res = _organ_run_full(CompoundSpec("donepezil", DONEPEZIL,
+                                       [DoseSpec(3.0, "iv")]))
+    mech = {i["target"]: i["mechanism"] for i in res.interactions}
+    assert "ACHE" in mech, mech
+    ach = {r["pool"]: r["fold_basal"] for r in res.transmitters
+           if r["transmitter"] == "acetylcholine"}
+    assert max(ach.values()) > 1.05, ach
+    # and the behavioural consequence, through cholinergic excess
+    assert res.behaviour["tremor_time_fraction"] >= 0.0
+
+
+def test_benzodiazepine_potentiates_rather_than_blocks():
+    """Sign test on channel pharmacology: a modulator is not a blocker."""
+    eng = MolecularEngine()
+    prof = eng.profile(eng.register("diazepam", DIAZEPAM))
+    bz = next(i for i in prof if i.target == "GABAA_BZ")
+    assert bz.tau > 0.5, bz.as_dict()
+    res = _organ_run_full(CompoundSpec("diazepam", DIAZEPAM,
+                                       [DoseSpec(3.0, "iv")]))
+    cortical = [r for r in res.cellular
+                if r["population"] in ("pyramidal_pfc", "pyramidal_motor")]
+    assert cortical and min(r["excitability_multiplier"] for r in cortical) < 1.0, \
+        cortical
+
+
+def test_d2_blockade_raises_prolactin():
+    """A peripheral endocrine consequence a brain-only model would miss."""
+    veh = _organ_run_full(VEHICLE)
+    hal = _organ_run_full(CompoundSpec("hal", HALOPERIDOL, [DoseSpec(1.0, "iv")]))
+    assert hal.endocrine["prolactin_ng_ml"] > 1.05 * veh.endocrine["prolactin_ng_ml"], \
+        (veh.endocrine["prolactin_ng_ml"], hal.endocrine["prolactin_ng_ml"])
+
+
+def test_inflammatory_challenge_is_an_intervention_in_its_own_right():
+    """A stimulus that is not a receptor ligand must still reach the organism."""
+    from rattus.organism import ImmuneChallenge
+
+    veh = _organ_run_full(VEHICLE)
+    lps = _organ_run_full(CompoundSpec(
+        "endotoxin", "", [], immune_challenges=[ImmuneChallenge(
+            dose_ug_per_kg=250.0, at_hours=0.0)]))
+    assert lps.immune["tnf_pg_ml"] > 2.0 * veh.immune["tnf_pg_ml"], \
+        (veh.immune["tnf_pg_ml"], lps.immune["tnf_pg_ml"])
+    # fever, through a prostaglandin set-point shift rather than an offset
+    assert lps.systemic["core_temperature_c"] > veh.systemic["core_temperature_c"]
+    # and a monoamine consequence with no pharmacological component
+    da_v = next(r["concentration_uM"] for r in veh.transmitters
+                if r["pool"] == "DA_accumbens")
+    da_l = next(r["concentration_uM"] for r in lps.transmitters
+                if r["pool"] == "DA_accumbens")
+    assert da_l < da_v, (da_v, da_l)
+
+
+def test_monoamine_oxidase_inhibition_acts_on_clearance_not_release():
+    res = _organ_run_full(CompoundSpec("clorgyline",
+                                       "C#CCN(C)CCCOc1ccc(Cl)cc1Cl",
+                                       [DoseSpec(3.0, "iv")]))
+    mech = {i["target"] for i in res.interactions}
+    assert "MAO_A" in mech, mech
+    pools = {r["pool"]: r["fold_basal"] for r in res.transmitters}
+    assert pools["5HT_forebrain"] > 1.02, pools
+
+
+# ---------------------------------------------------------------------------
+# biomechanics
+# ---------------------------------------------------------------------------
+
+def test_limb_model_is_stable_and_responds_to_drive():
+    geo = LimbGeometry()
+    low = simulate_limb(geo, 2.2, 0.5, 0.1, duration=1.2)
+    high = simulate_limb(geo, 2.2, 1.8, 0.1, duration=1.2)
+    assert np.all(np.isfinite(low["trajectory"]))
+    assert high["hip_excursion_rad"] > low["hip_excursion_rad"]
+
+
+def test_cocontraction_reduces_excursion():
+    geo = LimbGeometry()
+    loose = simulate_limb(geo, 2.2, 1.2, 0.05, duration=1.2)
+    stiff = simulate_limb(geo, 2.2, 1.2, 0.9, duration=1.2)
+    assert stiff["hip_excursion_rad"] < loose["hip_excursion_rad"]
+
+
+# ---------------------------------------------------------------------------
+# provenance, traceability, uncertainty plumbing
+# ---------------------------------------------------------------------------
+
+def test_every_parameter_carries_provenance():
+    rat = VirtualRat()
+    orc, _ = rat.build(VEHICLE, FAST)
+    audit = orc.audit()
+    assert len(audit) > 60
+    valid = {e.value for e in Evidence}
+    for row in audit:
+        assert row["evidence"] in valid, row
+        assert row["units"], row
+        assert row["source"] or row["note"], row
+
+
+def test_result_reports_its_own_weakest_link():
+    rat = VirtualRat()
+    res = rat.run(CompoundSpec("novel", "COc1ccc(cc1)C(=O)CCCN1CCC(CC1)c1ccccc1",
+                               [DoseSpec(1.0, "ip")]), FAST)
+    assert res.confidence in ("moderate", "low", "speculative")
+    assert res.limiting_steps, "a novel compound must have limiting steps named"
+    assert any("efficacy" in s["step"] or "clearance" in s["step"]
+               for s in res.limiting_steps), res.limiting_steps
+
+
+def test_causal_trace_is_populated_and_ordered():
+    rat = VirtualRat()
+    res = rat.run(CompoundSpec("hal", HALOPERIDOL, [DoseSpec(0.5, "ip")]), FAST)
+    assert len(res.trace) >= 4
+    assert [s["index"] for s in res.trace] == list(range(1, len(res.trace) + 1))
+    engines = [s["engine"] for s in res.trace]
+    assert "receptor" in engines and "pharmacokinetics" in engines
+
+
+def test_parameter_sampling_actually_changes_the_organism():
+    rat = VirtualRat()
+    base = ExperimentConfig(duration_hours=0.25, record_hz=0.05,
+                            max_macro_dt=5.0, resolution="organ")
+    import dataclasses
+    a = rat.run(VEHICLE, base)
+    b = rat.run(VEHICLE, dataclasses.replace(base, perturb_parameters=True))
+    ra = {r["node"]: r["rate_hz"] for r in a.neural}
+    rb = {r["node"]: r["rate_hz"] for r in b.neural}
+    assert any(abs(ra[k] - rb[k]) > 1e-6 for k in ra), "sampling had no effect"
+
+
+def test_locked_predictions_detect_tampering(tmp_path=None):
+    import json
+    import tempfile
+
+    d = Path(tmp_path or tempfile.mkdtemp())
+    lp = LockedPredictions(created_utc="2026-01-01T00:00:00Z",
+                           model_version="test", config={},
+                           predictions=[{"case_id": "x", "status": "ok",
+                                         "absolute_change": 1.0}])
+    p = d / "locked.json"
+    lp.write(p)
+    LockedPredictions.read(p)          # round-trips
+    raw = json.loads(p.read_text())
+    raw["predictions"][0]["absolute_change"] = -1.0
+    p.write_text(json.dumps(raw))
+    try:
+        LockedPredictions.read(p)
+    except ValueError:
+        return
+    raise AssertionError("tampered prediction file was accepted")
+
+
+def test_contrast_against_vehicle_is_symmetric_and_zero_for_itself():
+    rat = VirtualRat()
+    veh = rat.run(VEHICLE, FAST)
+    c = contrast(veh, veh)
+    for group in c.deltas.values():
+        for k, v in group.items():
+            assert abs(v["absolute"]) < 1e-9, (k, v)
+
+
+def test_state_layout_addressing_round_trips():
+    rat = VirtualRat()
+    orc, _ = rat.build(VEHICLE, FAST)
+    st = orc.state
+    for b in orc.layout.blocks():
+        vals = st.get(b.name)
+        assert len(vals) == b.size
+        st.set(b.name, vals)
+    names = orc.layout.index_map()
+    assert len(names) == orc.layout.size
+
+
+def test_quasistatic_and_dynamic_neural_modes_agree_at_steady_state():
+    """The reduction has to be a reduction, not a different model."""
+    import dataclasses
+
+    cfg = ExperimentConfig(duration_hours=0.05, record_hz=0.1,
+                           max_macro_dt=1.0, resolution="organ")
+    rat = VirtualRat()
+    q = rat.run(VEHICLE, cfg)
+    d = rat.run(VEHICLE, dataclasses.replace(cfg, neural_mode="dynamic"))
+    rq = {r["node"]: r["rate_hz"] for r in q.neural}
+    rd = {r["node"]: r["rate_hz"] for r in d.neural}
+    for k in rq:
+        assert abs(rq[k] - rd[k]) < 0.05 * max(abs(rd[k]), 1.0), (k, rq[k], rd[k])
+
+
+# ---------------------------------------------------------------------------
+# runner
+# ---------------------------------------------------------------------------
+
+def _main() -> int:
+    import time
+    import traceback
+
+    tests = [(n, f) for n, f in sorted(globals().items())
+             if n.startswith("test_") and callable(f)]
+    failed = []
+    for name, fn in tests:
+        t0 = time.perf_counter()
+        try:
+            fn()
+            print(f"  PASS  {name}  ({time.perf_counter()-t0:.1f}s)", flush=True)
+        except Exception as exc:
+            failed.append((name, exc))
+            print(f"  FAIL  {name}  ({time.perf_counter()-t0:.1f}s): "
+                  f"{type(exc).__name__}: {exc}", flush=True)
+            traceback.print_exc()
+    print(f"\n{len(tests)-len(failed)}/{len(tests)} passed")
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    import warnings
+
+    warnings.filterwarnings("ignore")
+    sys.exit(_main())

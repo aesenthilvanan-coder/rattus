@@ -1,0 +1,172 @@
+{
+ "dataset": "87 measured rat pharmacokinetic observations from the in vivo corpus",
+ "coefficients": {
+  "fu_icpt_base": -0.5533491092437295,
+  "fu_slope_base": 0.29105235390829914,
+  "fu_icpt_acid": 0.2,
+  "fu_slope_acid": 0.75,
+  "kp_scale": 2.8885144710184623,
+  "kp_ap_coeff": 0.0,
+  "kp_ap_logp_exp": 0.3,
+  "kpuu_icpt": 0.35300162760786125,
+  "kpuu_tpsa": -0.013722377631254053,
+  "kpuu_hbd": -0.08484567107865984,
+  "kpuu_logp": 0.0,
+  "kpuu_ion": 0.0,
+  "kpuu_hba": 0.0,
+  "kpuu_mw100": 0.0,
+  "clint_icpt": 2.017076449508632,
+  "clint_logp": 0.0,
+  "clint_tpsa": 0.0
+ },
+ "loo": {
+  "fu": 0.7363200475244963,
+  "kpuu": 0.26496327025538485,
+  "kp": 0.40105609635156814,
+  "clint": 0.7440203369534788
+ },
+ "train": {
+  "fu": 0.6148580881962917,
+  "kpuu": 0.23114244416401522,
+  "kp": 0.35654376601288135,
+  "clint": 0.5955132836693513
+ },
+ "prior": {
+  "fu": 1.3677654246756763,
+  "kpuu": 0.3834989521724139,
+  "kp": 0.5739096499449011,
+  "clint": 0.9559078566228546
+ },
+ "n": {
+  "fu": 14,
+  "kpuu": 17,
+  "kp": 9,
+  "clint": 5
+ },
+ "fits": [
+  {
+   "name": "fu",
+   "coefficients": {
+    "fu_icpt_base": -0.5533491092437295,
+    "fu_slope_base": 0.29105235390829914,
+    "fu_icpt_acid": 0.2,
+    "fu_slope_acid": 0.75
+   },
+   "n": 14,
+   "train_rmse": 0.6148580881962917,
+   "loo_rmse": 0.7363200475244963,
+   "loo_predictions": {},
+   "observed": {
+    "amphetamine [base]": 0.602,
+    "caffeine [base]": 0.368,
+    "clozapine [base]": -1.279,
+    "cocaine [base]": -1.005,
+    "diazepam [base]": -0.788,
+    "donepezil [base]": -1.38,
+    "fluoxetine [base]": -1.817,
+    "haloperidol [base]": -1.061,
+    "ketamine [base]": -0.087,
+    "morphine [base]": 0.269,
+    "olanzapine [base]": -1.123,
+    "risperidone [base]": -0.954,
+    "sulpiride [base]": 0.176
+   },
+   "dropped": {
+    "acids": "only 1 measured unbound fractions in this class; the prior was kept"
+   },
+   "scale": "log10(fu/(1-fu)); bases: fu_icpt_base + fu_slope_base",
+   "before_rmse": 1.3677654246756763
+  },
+  {
+   "name": "kpuu",
+   "coefficients": {
+    "kpuu_icpt": 0.35300162760786125,
+    "kpuu_tpsa": -0.013722377631254053,
+    "kpuu_hbd": -0.08484567107865984,
+    "kpuu_logp": 0.0,
+    "kpuu_ion": 0.0,
+    "kpuu_hba": 0.0,
+    "kpuu_mw100": 0.0
+   },
+   "n": 17,
+   "train_rmse": 0.23114244416401522,
+   "loo_rmse": 0.26496327025538485,
+   "loo_predictions": {},
+   "observed": {
+    "amisulpride": -1.523,
+    "amphetamine": -0.022,
+    "atenolol": -1.097,
+    "caffeine": -0.187,
+    "clozapine": -0.046,
+    "cocaine": -0.155,
+    "diazepam": -0.301,
+    "donepezil": -0.222,
+    "fluoxetine": -0.26,
+    "haloperidol": 0.146,
+    "ketamine": -0.071,
+    "loperamide": -0.921,
+    "morphine": -0.523,
+    "olanzapine": -0.602,
+    "quetiapine": -0.658,
+    "risperidone": -0.745,
+    "sulpiride": -1.456
+   },
+   "dropped": {},
+   "scale": "log10(Kp,uu); kpuu_icpt + kpuu_tpsa + kpuu_hbd",
+   "before_rmse": 0.3834989521724139
+  },
+  {
+   "name": "kp",
+   "coefficients": {
+    "kp_scale": 2.8885144710184623,
+    "kp_ap_coeff": 0.0,
+    "kp_ap_logp_exp": 0.3
+   },
+   "n": 9,
+   "train_rmse": 0.35654376601288135,
+   "loo_rmse": 0.40105609635156814,
+   "loo_predictions": {},
+   "observed": {
+    "amphetamine": 0.486,
+    "caffeine": 0.549,
+    "clozapine": 0.46,
+    "cocaine": 0.179,
+    "fluoxetine": 0.589,
+    "haloperidol": 1.087,
+    "ketamine": -0.183,
+    "morphine": 0.152,
+    "sulpiride": 0.832
+   },
+   "dropped": {},
+   "scale": "log10(Kp,brain,total) residual; kp_log_scale",
+   "before_rmse": 0.5739096499449011
+  },
+  {
+   "name": "clint",
+   "coefficients": {
+    "clint_icpt": 2.017076449508632,
+    "clint_logp": 0.0,
+    "clint_tpsa": 0.0
+   },
+   "n": 5,
+   "train_rmse": 0.5955132836693513,
+   "loo_rmse": 0.7440203369534788,
+   "loo_predictions": {},
+   "observed": {
+    "amphetamine": 1.948,
+    "caffeine": 1.611,
+    "clozapine": 3.088,
+    "fluoxetine": 2.112,
+    "sulpiride": 1.347
+   },
+   "dropped": {
+    "cocaine": "flow-limited: blood clearance 74 is at hepatic blood flow 45 mL/min/kg, so the well-stirred inversion is singular",
+    "haloperidol": "flow-limited: blood clearance 47 is at hepatic blood flow 45 mL/min/kg, so the well-stirred inversion is singular",
+    "ketamine": "flow-limited: blood clearance 63 is at hepatic blood flow 45 mL/min/kg, so the well-stirred inversion is singular",
+    "morphine": "flow-limited: blood clearance 53 is at hepatic blood flow 45 mL/min/kg, so the well-stirred inversion is singular"
+   },
+   "scale": "log10(CLint uL/min/mg); clint_icpt",
+   "before_rmse": 0.9559078566228546
+  }
+ ]
+}

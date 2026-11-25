@@ -1,0 +1,29 @@
+cff-version: 1.2.0
+title: "RATTUS: a mechanistic multiscale computational rat"
+message: >-
+  If you use this software, please cite it and state clearly that its outputs
+  are simulations rather than experimental measurements. No application of this
+  model has been validated against living-animal outcomes by this release.
+type: software
+version: 0.1.0
+date-released: "2026-11-24"
+license: MIT
+abstract: >-
+  A coordinated computational ecosystem that reconstructs the causal chain from
+  a molecular structure to rat behaviour: structure to physicochemistry to
+  target recognition to binding kinetics to receptor transduction to
+  intracellular signalling to intrinsic excitability to basal ganglia circuit
+  dynamics to motor command to limb mechanics to a behavioural state process
+  interacting with a simulated world. Novel interventions are introduced
+  without requiring any previously observed behavioural outcome. Every
+  parameter carries units, provenance and a spread; uncertainty is propagated
+  from three independently switchable sources; and validation separates
+  compound-wise from row-wise cross-validation so that analogue leakage is
+  visible.
+keywords:
+  - computational biology
+  - systems pharmacology
+  - PBPK
+  - basal ganglia
+  - quantitative structure-activity relationship
+  - animal replacement

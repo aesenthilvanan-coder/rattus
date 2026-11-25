@@ -1,0 +1,1123 @@
+"""The twin scorecard: the organism run against the whole in vivo corpus.
+
+This is the only module that is allowed to compare a simulation with the
+literature, and it is deliberately the most pessimistic component in the
+platform.  Its job is not to show that the model works.  Its job is to produce,
+for every published rat observation it can address, a number saying how far the
+model is from it, and to refuse to produce a number at all where the model has
+no structure capable of representing the measurement.
+
+Three rules make the resulting score mean something.
+
+**No endpoint may be scored by a reader that knows the compound.**  A reader
+receives the treated and vehicle simulations and the observation's metadata.
+It may read model outputs and compute a ratio.  It may not branch on the
+compound name.  A test enforces this by inspecting the readers' bytecode for
+loads of the compound name field.
+
+**Out of scope is reported, not scored.**  The model has no nociceptive
+pathway, no hippocampal place code and no task representation, so tail-flick
+latency and water-maze acquisition cannot be predicted from it.  Those
+observations are counted as out of scope with the reason attached.  A model
+that quietly scored them by mapping them onto some loosely related internal
+variable would report a better aggregate and mean less.
+
+**A series is scored as a series.**  For endpoints whose units the model
+cannot match -- an ordinal stereotypy rating, a bar-descent latency in
+seconds, a count of head twitches per thirty minutes -- the magnitude is not
+comparable, but the *ordering across doses* is.  Those are scored by rank
+correlation within the series, and marked ``rank`` so the two kinds of score
+are never pooled into one headline figure.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import os
+import time
+from collections import Counter, defaultdict
+from concurrent.futures import ProcessPoolExecutor, as_completed
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+from typing import Any, Callable, Iterable, Sequence
+
+import numpy as np
+
+from .core.provenance import Evidence
+from .data.literature import CORPUS, Corpus, InVivoObs
+from .data.literature.structures import STRUCTURES, UNSTRUCTURED
+from .organism import (
+    CompoundSpec,
+    DoseSpec,
+    ExperimentConfig,
+    Individual,
+    SimulationResult,
+    VEHICLE,
+    VirtualRat,
+)
+
+# ---------------------------------------------------------------------------
+# scope
+# ---------------------------------------------------------------------------
+
+
+class OutOfScope(Exception):
+    """The model has no structure that represents this measurement."""
+
+
+#: Which resolution each corpus domain needs.  Running a PK observation at
+#: integrated resolution would assemble an arena and an ethogram to read a
+#: plasma concentration, which costs about twenty times as much and cannot
+#: change the answer.
+DOMAIN_RESOLUTION = {
+    "pk": "molecular",
+    "occupancy": "molecular",
+    "dialysis": "organ",
+    "physiology": "organ",
+    "endocrine": "organ",
+    "locomotion": "integrated",
+    "behaviour": "integrated",
+    "motor": "integrated",
+    "cognition": "integrated",
+    "nociception": "integrated",
+}
+
+_RESOLUTION_RANK = {"molecular": 0, "cellular": 1, "organ": 2, "integrated": 3}
+
+#: Regions that have their own transmitter pool in the model.  A dialysis
+#: observation in a region that shares a pool with another is still scored,
+#: because the pool is the model's claim about that transmitter, but the
+#: aliasing is recorded so the result is not read as regional resolution the
+#: model does not have.
+_POOL_FOR = {
+    ("dopamine", "dorsal_striatum"): ("DA_dorsal_striatum", False),
+    ("dopamine", "nucleus_accumbens"): ("DA_accumbens", False),
+    ("dopamine", "prefrontal_cortex"): ("DA_cortex", False),
+    ("dopamine", "substantia_nigra"): ("DA_midbrain", False),
+    ("dopamine", "amygdala"): ("DA_extrastriatal", False),
+    ("serotonin", "prefrontal_cortex"): ("5HT_forebrain", True),
+    ("serotonin", "hippocampus"): ("5HT_forebrain", True),
+    ("serotonin", "dorsal_striatum"): ("5HT_forebrain", True),
+    ("noradrenaline", "prefrontal_cortex"): ("NE_forebrain", False),
+    ("noradrenaline", "hippocampus"): ("NE_forebrain", True),
+    ("acetylcholine", "prefrontal_cortex"): ("ACh_cortex", False),
+    ("acetylcholine", "dorsal_striatum"): ("ACh_striatum", False),
+    ("acetylcholine", "hippocampus"): ("ACh_cortex", True),
+    ("histamine", "prefrontal_cortex"): ("HA_forebrain", False),
+    ("adenosine", "prefrontal_cortex"): ("ADO_forebrain", False),
+}
+
+#: Tolerances used to turn an absolute difference into a normalised one, per
+#: endpoint.  These are the scale on which the measurement itself is
+#: reproducible between laboratories: a 15 bpm difference in drug-induced
+#: heart-rate change is within the spread of the published values, a 60 bpm
+#: difference is not.  They are not fitted and they do not change with the
+#: model.
+_DELTA_SCALE = {
+    "physiology.heart_rate": 15.0,            # bpm
+    "physiology.mean_arterial_pressure": 6.0,  # mmHg
+    "physiology.qtc": 5.0,                     # ms
+    "physiology.core_temperature": 0.3,        # degC
+}
+
+
+# ---------------------------------------------------------------------------
+# readers
+# ---------------------------------------------------------------------------
+
+Reader = Callable[[SimulationResult, SimulationResult, InVivoObs], float]
+
+
+def _ratio(treated: float | None, vehicle: float | None, obs: InVivoObs) -> float:
+    """Express a treated/vehicle ratio in the observation's own basis."""
+    if treated is None or vehicle is None:
+        raise OutOfScope("the model did not report this quantity")
+    if vehicle <= 0:
+        raise OutOfScope("the vehicle animal's value is zero, so no ratio exists")
+    r = treated / vehicle
+    return 100.0 * r if obs.basis == "percent_of_baseline" else r
+
+
+def _behaviour(res: SimulationResult, key: str) -> float | None:
+    v = res.behaviour.get(key)
+    return None if v is None else float(v)
+
+
+def _ethogram(res: SimulationResult, state: str) -> float:
+    for row in res.ethogram:
+        if row["state"] == state:
+            return float(row["fraction"])
+    return 0.0
+
+
+def _ethogram_entries(res: SimulationResult, state: str) -> float:
+    for row in res.ethogram:
+        if row["state"] == state:
+            return float(row.get("entries", 0))
+    return 0.0
+
+
+def read_locomotion(t, v, obs):
+    return _ratio(_behaviour(t, "distance_travelled_cm"),
+                  _behaviour(v, "distance_travelled_cm"), obs)
+
+
+def read_rearing(t, v, obs):
+    return _ratio(_ethogram_entries(t, "rear") or 1e-9,
+                  _ethogram_entries(v, "rear") or 1e-9, obs)
+
+
+def read_stereotypy(t, v, obs):
+    # an ordinal rating has no model counterpart in its own units; the
+    # occupancy fraction is monotone in the same underlying quantity, so the
+    # series is scored by rank and never by magnitude
+    return _ethogram(t, "stereotypy")
+
+
+def read_dialysis(t, v, obs):
+    transmitter = obs.measure
+    key = (transmitter, obs.region)
+    if key not in _POOL_FOR:
+        raise OutOfScope(
+            f"no model pool represents {transmitter} in {obs.region or 'an unstated region'}")
+    pool, _alias = _POOL_FOR[key]
+    def conc(res):
+        for row in res.transmitters:
+            if row["pool"] == pool:
+                return float(row["concentration_uM"])
+        return None
+    return _ratio(conc(t), conc(v), obs)
+
+
+def read_occupancy(t, v, obs):
+    target = obs.measure
+    best = None
+    for row in t.occupancy:
+        site = row["site"]
+        name, _, region = site.partition("@")
+        if name != target:
+            continue
+        if obs.region and region != obs.region:
+            continue
+        best = max(best or 0.0, float(row.get("drug_occupancy", 0.0)))
+    if best is None:
+        # the target is in the panel but this run produced no interaction with
+        # it, which is itself a prediction: zero occupancy
+        if any(target == tgt for tgt in _panel_targets()):
+            return 0.0
+        raise OutOfScope(f"{target} is not in the model's target panel")
+    return best
+
+
+def _panel_targets() -> set[str]:
+    from .data.reference import TARGETS
+    return set(TARGETS)
+
+
+def read_pk(t, v, obs):
+    m = obs.measure
+    if m == "cmax_plasma":
+        return _need(t.exposure.get("plasma_cmax_uM"), "plasma Cmax")
+    if m == "half_life":
+        return _terminal_half_life(t)
+    if m == "kp_uu_brain":
+        d = t.disposition or {}
+        return _need(d.get("kp_uu_brain") or d.get("Kp_uu_brain"), "Kp,uu")
+    if m == "kp_brain_total":
+        b = t.exposure.get("brain_total_uM_final")
+        p = t.exposure.get("plasma_total_uM_final")
+        if not b or not p:
+            raise OutOfScope("no terminal brain and plasma concentration")
+        return b / p
+    if m == "fu_plasma":
+        d = t.disposition or {}
+        return _need(d.get("fu_plasma"), "unbound fraction")
+    if m == "clearance":
+        d = t.disposition or {}
+        return _need(d.get("CL_systemic_mL_per_min_per_kg"),
+                     "systemic clearance")
+    if m == "bioavailability_oral":
+        raise OutOfScope(
+            "oral bioavailability needs a first-pass simulation of the same "
+            "dose given intravenously, which the single-run scorecard does not "
+            "perform")
+    raise OutOfScope(f"no reader for pk.{m}")
+
+
+_BODY_KG = 0.3
+
+
+def _need(v, what: str) -> float:
+    if v is None:
+        raise OutOfScope(f"the model did not report {what}")
+    return float(v)
+
+
+def _terminal_half_life(res: SimulationResult) -> float:
+    ts = res.timeseries
+    t = np.asarray(ts.get("time_h", []), dtype=float)
+    c = np.asarray(ts.get("plasma_uM", []), dtype=float)
+    if t.size < 6 or c.max() <= 0:
+        raise OutOfScope("no plasma trajectory to fit a terminal slope to")
+    k = int(np.argmax(c))
+    t, c = t[k:], c[k:]
+    keep = c > 0.02 * c[0]
+    t, c = t[keep], c[keep]
+    if t.size < 4:
+        raise OutOfScope(
+            "the elimination phase is shorter than the recording interval")
+    # last half of the post-peak trajectory, which is where the terminal phase is
+    j = t.size // 2
+    slope = np.polyfit(t[j:], np.log(c[j:]), 1)[0]
+    if slope >= 0:
+        raise OutOfScope(
+            "plasma concentration is not yet falling, so no terminal half-life "
+            "is defined over the simulated window")
+    return float(math.log(2.0) / -slope)
+
+
+def read_physiology(t, v, obs):
+    m = obs.measure
+    st, sv = t.systemic, v.systemic
+    if m == "heart_rate":
+        return _need(st.get("heart_rate_bpm"), "heart rate") - _need(
+            sv.get("heart_rate_bpm"), "heart rate")
+    if m == "mean_arterial_pressure":
+        return _need(st.get("mean_arterial_pressure_mmHg"), "pressure") - _need(
+            sv.get("mean_arterial_pressure_mmHg"), "pressure")
+    if m == "qtc":
+        return _need(st.get("QTc_ms"), "QTc") - _need(sv.get("QTc_ms"), "QTc")
+    if m == "core_temperature":
+        return _need(st.get("core_temperature_c"), "temperature") - _need(
+            sv.get("core_temperature_c"), "temperature")
+    if m == "respiratory_rate":
+        return _ratio(st.get("respiratory_rate_per_min"),
+                      sv.get("respiratory_rate_per_min"), obs)
+    if m == "arterial_oxygen_saturation":
+        raise OutOfScope(
+            "the model carries ventilation but no gas exchange, so arterial "
+            "saturation is not a state variable")
+    raise OutOfScope(f"no reader for physiology.{m}")
+
+
+_HORMONE_KEY = {
+    "prolactin": "prolactin_ng_ml",
+    "corticosterone": "corticosterone_ng_ml",
+    "acth": "acth_pg_ml",
+    "tsh": "tsh_ng_ml",
+    "oxytocin": "oxytocin_pg_ml",
+    "insulin": "insulin_ng_ml",
+    "glucose": "glucose_mM",
+    "leptin": "leptin_ng_ml",
+}
+
+
+def read_endocrine(t, v, obs):
+    m = obs.measure
+    if m not in _HORMONE_KEY:
+        raise OutOfScope(
+            f"{m} is not one of the hormones the endocrine engine integrates")
+    k = _HORMONE_KEY[m]
+    return _ratio(t.endocrine.get(k), v.endocrine.get(k), obs)
+
+
+_SIGN_STATE = {
+    "head_twitch": "head_twitch",
+    "wet_dog_shake": "wet_dog_shake",
+    "yawn": "yawn",
+    "freezing": "freeze",
+    "grooming": "groom",
+    "social_interaction": "social",
+}
+
+
+def read_behaviour(t, v, obs):
+    m = obs.measure
+    if m in _SIGN_STATE:
+        state = _SIGN_STATE[m]
+        if m in ("head_twitch", "wet_dog_shake", "yawn"):
+            return _ethogram_entries(t, state)
+        if obs.basis in ("fraction_of_vehicle", "percent_of_baseline"):
+            return _ratio(_ethogram(t, state) or 1e-9,
+                          _ethogram(v, state) or 1e-9, obs)
+        return _ethogram(t, state)
+    if m in ("flat_body_posture", "forepaw_treading"):
+        raise OutOfScope(
+            "the ethogram has no posture states for the 5-HT1A syndrome; "
+            "adding them needs a postural model, not a new rate")
+    if m == "prepulse_inhibition":
+        raise OutOfScope(
+            "prepulse inhibition needs a startle circuit with a prepulse "
+            "gating pathway, which the 51-node network does not contain")
+    if m == "startle_amplitude":
+        raise OutOfScope("no startle circuit in the model")
+    if m == "open_arm_time":
+        return _need(t.environment.get("centre_time_fraction"),
+                     "arena occupancy")
+    if m == "immobility_time":
+        raise OutOfScope(
+            "forced-swim immobility needs a swim task; the arena the model "
+            "simulates is a dry open field and the two are not the same measure")
+    if m == "self_administration":
+        raise OutOfScope(
+            "self-administration needs an operant schedule and a drug-delivery "
+            "contingency, which is an experimental apparatus the model does "
+            "not simulate")
+    raise OutOfScope(f"no reader for behaviour.{m}")
+
+
+def read_motor(t, v, obs):
+    m = obs.measure
+    if m in ("catalepsy_latency", "catalepsy_fraction"):
+        # the index is monotone in the same quantity as bar-descent latency but
+        # is not in seconds; scored by rank within the series
+        return _need(_behaviour(t, "catalepsy_index"), "catalepsy index")
+    if m == "stride_length":
+        return _ratio(t.gait.get("stride_length_cm"),
+                      v.gait.get("stride_length_cm"), obs)
+    if m == "stride_frequency":
+        return _ratio(t.gait.get("freq_hz"), v.gait.get("freq_hz"), obs)
+    if m == "tremor":
+        return _ethogram(t, "tremor")
+    if m == "rotarod_latency":
+        raise OutOfScope(
+            "the rotarod needs a balance task on a moving substrate; the limb "
+            "model is sagittal and has no balance controller")
+    if m == "grip_strength":
+        raise OutOfScope("no isometric force model")
+    if m == "contralateral_rotation":
+        raise OutOfScope(
+            "rotation needs a unilaterally lesioned organism; the lesion is "
+            "representable but is a separate experiment, not a dose of a drug")
+    raise OutOfScope(f"no reader for motor.{m}")
+
+
+def read_cognition(t, v, obs):
+    m = obs.measure
+    if m == "conditioned_approach":
+        return _ratio(t.cognition.get("max_learned_value"),
+                      v.cognition.get("max_learned_value"), obs)
+    if m == "progressive_ratio_breakpoint":
+        raise OutOfScope(
+            "breakpoint needs an operant schedule with an escalating response "
+            "requirement, which the model does not simulate")
+    raise OutOfScope(
+        f"cognition.{m} needs a task representation (a rule, a delay buffer or "
+        "a place code) that the model does not have")
+
+
+def read_nociception(t, v, obs):
+    raise OutOfScope(
+        "the model has no nociceptive pathway: no primary afferents, no dorsal "
+        "horn and no descending modulation, so no analgesia endpoint can be "
+        "derived from it")
+
+
+READERS: dict[str, Reader] = {
+    "locomotion.distance": read_locomotion,
+    "locomotion.rearing": read_rearing,
+    "locomotion.stereotypy": read_stereotypy,
+    "dialysis": read_dialysis,
+    "occupancy": read_occupancy,
+    "pk": read_pk,
+    "physiology": read_physiology,
+    "endocrine": read_endocrine,
+    "behaviour": read_behaviour,
+    "motor": read_motor,
+    "cognition": read_cognition,
+    "nociception": read_nociception,
+}
+
+#: Endpoints scored by rank within a dose series rather than by magnitude,
+#: because the model's output is monotone in the measured quantity but is not
+#: in the same units.
+RANK_ONLY = {
+    "locomotion.stereotypy",
+    "motor.catalepsy_latency",
+    "motor.catalepsy_fraction",
+    "motor.tremor",
+    "behaviour.head_twitch",
+    "behaviour.wet_dog_shake",
+    "behaviour.yawn",
+    "behaviour.freezing",
+    "cognition.conditioned_approach",
+}
+
+
+def reader_for(obs: InVivoObs) -> Reader:
+    if obs.endpoint in READERS:
+        return READERS[obs.endpoint]
+    if obs.domain in READERS:
+        return READERS[obs.domain]
+    raise OutOfScope(f"no reader for {obs.endpoint}")
+
+
+# ---------------------------------------------------------------------------
+# run planning
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class RunRequest:
+    """One simulation that several observations will be scored against."""
+
+    compound: str
+    dose_mg_kg: float
+    route: str
+    resolution: str
+    hours: float
+
+    def key(self) -> str:
+        return (f"{self.compound}|{self.dose_mg_kg:g}|{self.route}|"
+                f"{self.resolution}|{self.hours:g}")
+
+
+def plan(corpus: Corpus, *, domains: Sequence[str] | None = None,
+         compounds: Sequence[str] | None = None,
+         max_hours: float = 4.0) -> tuple[list[RunRequest], list[InVivoObs]]:
+    """Group the corpus into the smallest set of simulations that covers it.
+
+    One simulation serves every observation that shares a compound, dose and
+    route, as long as it is run at a resolution deep enough and for long enough
+    to cover the latest measurement window.  Requests are merged upwards, so
+    an observation needing the arena pulls the whole group to integrated
+    resolution rather than causing a second run.
+    """
+    wanted: dict[tuple[str, float, str], dict[str, float]] = {}
+    scope: list[InVivoObs] = []
+    for obs in corpus:
+        if obs.compound == "vehicle":
+            continue
+        if domains and obs.domain not in domains:
+            continue
+        if compounds and obs.compound not in compounds:
+            continue
+        if obs.compound in UNSTRUCTURED or obs.compound not in STRUCTURES:
+            scope.append(obs)
+            continue
+        res = DOMAIN_RESOLUTION.get(obs.domain, "integrated")
+        hours = min(max(0.5, (obs.window_min[1] + 20.0) / 60.0), max_hours)
+        k = (obs.compound, obs.dose_mg_kg, obs.route)
+        cur = wanted.setdefault(k, {"rank": -1, "hours": 0.0})
+        if _RESOLUTION_RANK[res] > cur["rank"]:
+            cur["rank"] = _RESOLUTION_RANK[res]
+        cur["hours"] = max(cur["hours"], hours)
+        scope.append(obs)
+    inv = {v: k for k, v in _RESOLUTION_RANK.items()}
+    requests = [
+        RunRequest(c, d, r, inv[int(spec["rank"])], float(spec["hours"]))
+        for (c, d, r), spec in sorted(wanted.items())
+    ]
+    return requests, scope
+
+
+# ---------------------------------------------------------------------------
+# simulation
+# ---------------------------------------------------------------------------
+
+
+def _config(resolution: str, hours: float, *, wall_budget_s: float) -> ExperimentConfig:
+    return ExperimentConfig(
+        duration_hours=hours,
+        resolution=resolution,          # type: ignore[arg-type]
+        behaviour=resolution == "integrated",
+        calibrate_biomechanics=resolution == "integrated",
+        wall_budget_s=wall_budget_s,
+    )
+
+
+def simulate(req: RunRequest, *, wall_budget_s: float = 300.0,
+             individual: Individual | None = None) -> dict[str, Any]:
+    """Run one request plus its matched vehicle control.
+
+    The vehicle is run at the same resolution and duration as the treated
+    animal, from the same individual, because every ratio in the corpus is a
+    ratio against a control measured in the same session.  Reusing one vehicle
+    run across resolutions would compare a treated organism with a differently
+    assembled untreated one.
+    """
+    rat = VirtualRat(individual)
+    cfg = _config(req.resolution, req.hours, wall_budget_s=wall_budget_s)
+    spec = CompoundSpec(
+        name=req.compound,
+        smiles=STRUCTURES[req.compound],
+        doses=[DoseSpec(mg_per_kg=req.dose_mg_kg, route=req.route)],
+    )
+    t0 = time.perf_counter()
+    treated = rat.run(spec, cfg)
+    vehicle = _vehicle(req.resolution, req.hours, wall_budget_s, individual)
+    return {
+        "request": asdict(req),
+        "treated": treated,
+        "vehicle": vehicle,
+        "wall_s": round(time.perf_counter() - t0, 2),
+    }
+
+
+#: Untreated runs, keyed by what actually determines them.
+#:
+#: The vehicle animal is the same computation for every compound at a given
+#: resolution and duration -- same individual, same parameters, no drug -- so
+#: running it once per dose group would spend half the scorecard's budget
+#: recomputing an identical trajectory.  It is keyed on resolution and
+#: duration because those are the only two things that change it, and it is
+#: held per process, so each worker pays for one untreated animal per
+#: configuration rather than one per observation.
+_VEHICLE_RUNS: dict[tuple[str, float, float], SimulationResult] = {}  # see above
+
+
+def _vehicle(resolution: str, hours: float, wall_budget_s: float,
+             individual: Individual | None) -> SimulationResult:
+    who = repr(sorted((individual.as_dict() if individual else {}).items()))
+    key = (f"{resolution}|{who}", round(hours, 6), round(wall_budget_s, 3))
+    cached = _VEHICLE_RUNS.get(key)
+    if cached is None:
+        cached = VirtualRat(individual).run(
+            VEHICLE, _config(resolution, hours, wall_budget_s=wall_budget_s))
+        _VEHICLE_RUNS[key] = cached
+    return cached
+
+
+def _simulate_worker(args) -> tuple[str, dict[str, Any] | None, str]:
+    req, wall = args
+    try:
+        out = simulate(req, wall_budget_s=wall)
+        return req.key(), _compress(out), ""
+    except Exception as exc:                       # pragma: no cover - defensive
+        return req.key(), None, f"{type(exc).__name__}: {exc}"
+
+
+def _compress(run: dict[str, Any]) -> dict[str, Any]:
+    """Keep only what the readers use, so results can be cached and passed
+    between processes without carrying every trajectory."""
+    def part(res: SimulationResult) -> dict[str, Any]:
+        return {
+            "behaviour": res.behaviour,
+            "ethogram": res.ethogram,
+            "systemic": res.systemic,
+            "endocrine": res.endocrine,
+            "transmitters": res.transmitters,
+            "occupancy": res.occupancy,
+            "exposure": res.exposure,
+            "disposition": res.disposition,
+            "environment": res.environment,
+            "cognition": res.cognition,
+            "gait": res.gait,
+            "confidence": res.confidence,
+            "warnings": res.warnings,
+            "timeseries": {k: res.timeseries.get(k)
+                           for k in ("time_h", "plasma_uM", "brain_uM")
+                           if k in res.timeseries},
+        }
+    return {"request": run["request"], "wall_s": run["wall_s"],
+            "treated": part(run["treated"]), "vehicle": part(run["vehicle"])}
+
+
+class _Shim:
+    """Gives a cached dict the attribute access the readers expect."""
+
+    def __init__(self, d: dict[str, Any]):
+        self._d = d
+
+    def __getattr__(self, k: str):
+        try:
+            return self._d[k]
+        except KeyError as exc:
+            raise AttributeError(k) from exc
+
+
+# ---------------------------------------------------------------------------
+# scoring
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class Score:
+    compound: str
+    endpoint: str
+    dose_mg_kg: float
+    route: str
+    region: str
+    observed: float
+    predicted: float | None
+    status: str                      # scored | out_of_scope | failed | no_run
+    mode: str                        # magnitude | delta | rank | none
+    basis: str
+    error: float | None = None       # normalised, comparable within a mode
+    log2_fold_error: float | None = None
+    sign_agrees: bool | None = None
+    evidence: str = Evidence.NOMINAL.value
+    reason: str = ""
+
+    def as_dict(self) -> dict:
+        return asdict(self)
+
+
+def _score_one(obs: InVivoObs, treated, vehicle) -> Score:
+    base = dict(compound=obs.compound, endpoint=obs.endpoint,
+                dose_mg_kg=obs.dose_mg_kg, route=obs.route, region=obs.region,
+                observed=obs.value, basis=obs.basis,
+                evidence=obs.evidence.value)
+    try:
+        reader = reader_for(obs)
+        pred = reader(treated, vehicle, obs)
+    except OutOfScope as exc:
+        return Score(predicted=None, status="out_of_scope", mode="none",
+                     reason=str(exc), **base)
+    except Exception as exc:                       # pragma: no cover - defensive
+        return Score(predicted=None, status="failed", mode="none",
+                     reason=f"{type(exc).__name__}: {exc}", **base)
+
+    if obs.endpoint in RANK_ONLY:
+        return Score(predicted=float(pred), status="scored", mode="rank",
+                     reason="scored by rank within the dose series: the model's "
+                            "output is monotone in the measured quantity but is "
+                            "not in its units",
+                     **base)
+
+    if obs.basis == "delta_absolute":
+        scale = _DELTA_SCALE.get(obs.endpoint, max(abs(obs.value), 1e-9))
+        err = (pred - obs.value) / scale
+        agree = (pred >= 0) == (obs.value >= 0) if abs(obs.value) > 1e-9 else None
+        return Score(predicted=float(pred), status="scored", mode="delta",
+                     error=float(abs(err)), sign_agrees=agree, **base)
+
+    obs_fold = obs.as_fold()
+    if obs_fold is not None:
+        pred_fold = pred / 100.0 if obs.basis == "percent_of_baseline" else pred
+        if pred_fold <= 0 or obs_fold <= 0:
+            return Score(predicted=float(pred), status="failed", mode="magnitude",
+                         reason="a non-positive fold change has no logarithm",
+                         **base)
+        l2 = math.log2(pred_fold) - math.log2(obs_fold)
+        agree = (pred_fold >= 1.0) == (obs_fold >= 1.0)
+        return Score(predicted=float(pred), status="scored", mode="magnitude",
+                     error=float(abs(l2)), log2_fold_error=float(l2),
+                     sign_agrees=agree, **base)
+
+    # absolute quantities: occupancy fractions, exposures, hormone levels
+    if obs.endpoint.startswith("occupancy."):
+        err = abs(pred - obs.value)          # already a fraction of receptors
+        return Score(predicted=float(pred), status="scored", mode="delta",
+                     error=float(err),
+                     sign_agrees=(pred >= 0.5) == (obs.value >= 0.5), **base)
+    if obs.value > 0 and pred > 0:
+        l2 = math.log2(pred) - math.log2(obs.value)
+        return Score(predicted=float(pred), status="scored", mode="magnitude",
+                     error=float(abs(l2)), log2_fold_error=float(l2), **base)
+    return Score(predicted=float(pred), status="failed", mode="magnitude",
+                 reason="a non-positive value has no logarithm", **base)
+
+
+def _spearman(x: Sequence[float], y: Sequence[float]) -> float | None:
+    """Rank correlation, written out because the whole platform depends only
+    on NumPy and SciPy and this needs to work on three points."""
+    n = len(x)
+    if n < 3 or len(set(x)) < 2 or len(set(y)) < 2:
+        return None
+    rx = _ranks(x)
+    ry = _ranks(y)
+    rx = np.asarray(rx) - np.mean(rx)
+    ry = np.asarray(ry) - np.mean(ry)
+    denom = math.sqrt(float((rx * rx).sum() * (ry * ry).sum()))
+    if denom <= 0:
+        return None
+    return float((rx * ry).sum() / denom)
+
+
+def _ranks(v: Sequence[float]) -> list[float]:
+    order = sorted(range(len(v)), key=lambda i: v[i])
+    out = [0.0] * len(v)
+    i = 0
+    while i < len(order):
+        j = i
+        while j + 1 < len(order) and v[order[j + 1]] == v[order[i]]:
+            j += 1
+        r = (i + j) / 2.0 + 1.0
+        for k in range(i, j + 1):
+            out[order[k]] = r
+        i = j + 1
+    return out
+
+
+# ---------------------------------------------------------------------------
+# the scorecard
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class SeriesScore:
+    compound: str
+    endpoint: str
+    route: str
+    region: str
+    n_doses: int
+    spearman: float | None
+    observed: list[float] = field(default_factory=list)
+    predicted: list[float] = field(default_factory=list)
+    doses: list[float] = field(default_factory=list)
+
+    def as_dict(self) -> dict:
+        return asdict(self)
+
+
+@dataclass
+class Scorecard:
+    scores: list[Score]
+    series: list[SeriesScore]
+    runs: int
+    wall_s: float
+    failures: dict[str, str] = field(default_factory=dict)
+    corpus_coverage: dict[str, Any] = field(default_factory=dict)
+
+    # -- aggregation ------------------------------------------------------
+    def scored(self) -> list[Score]:
+        return [s for s in self.scores if s.status == "scored"]
+
+    def by_domain(self) -> dict[str, dict[str, Any]]:
+        groups: dict[str, list[Score]] = defaultdict(list)
+        for s in self.scores:
+            groups[s.endpoint.split(".")[0]].append(s)
+        out: dict[str, dict[str, Any]] = {}
+        for dom, rows in sorted(groups.items()):
+            mag = [s.error for s in rows
+                   if s.status == "scored" and s.mode == "magnitude"
+                   and s.error is not None]
+            dlt = [s.error for s in rows
+                   if s.status == "scored" and s.mode == "delta"
+                   and s.error is not None]
+            signs = [s.sign_agrees for s in rows if s.sign_agrees is not None]
+            ser = [x.spearman for x in self.series
+                   if x.endpoint.split(".")[0] == dom and x.spearman is not None]
+            out[dom] = {
+                "observations": len(rows),
+                "scored": sum(1 for s in rows if s.status == "scored"),
+                "out_of_scope": sum(1 for s in rows if s.status == "out_of_scope"),
+                "failed": sum(1 for s in rows if s.status == "failed"),
+                "median_abs_log2_error": _median(mag),
+                "median_normalised_delta_error": _median(dlt),
+                "fold_error_within_2x": _frac([m <= 1.0 for m in mag]),
+                "sign_agreement": _frac(signs),
+                "median_series_spearman": _median(ser),
+                "series": len(ser),
+            }
+        return out
+
+    def headline(self) -> dict[str, Any]:
+        mag = [s.error for s in self.scored()
+               if s.mode == "magnitude" and s.error is not None]
+        signs = [s.sign_agrees for s in self.scores if s.sign_agrees is not None]
+        ser = [x.spearman for x in self.series if x.spearman is not None]
+        return {
+            "observations": len(self.scores),
+            "scored": len(self.scored()),
+            "out_of_scope": sum(1 for s in self.scores
+                                if s.status == "out_of_scope"),
+            "failed": sum(1 for s in self.scores if s.status == "failed"),
+            "simulations": self.runs,
+            "wall_minutes": round(self.wall_s / 60.0, 1),
+            "median_fold_error": (None if not mag else round(2 ** _median(mag), 2)),
+            "within_2x": _frac([m <= 1.0 for m in mag]),
+            "within_3x": _frac([m <= math.log2(3.0) for m in mag]),
+            "sign_agreement": _frac(signs),
+            "median_series_spearman": _median(ser),
+            "series_monotone_agreement": _frac([s >= 0.5 for s in ser]),
+        }
+
+    def worst(self, n: int = 15) -> list[Score]:
+        rows = [s for s in self.scored() if s.error is not None]
+        rows.sort(key=lambda s: -s.error)
+        return rows[:n]
+
+    def best(self, n: int = 15) -> list[Score]:
+        rows = [s for s in self.scored() if s.error is not None]
+        rows.sort(key=lambda s: s.error)
+        return rows[:n]
+
+    def scope_gaps(self) -> list[tuple[str, int, str]]:
+        c: Counter = Counter()
+        why: dict[str, str] = {}
+        for s in self.scores:
+            if s.status == "out_of_scope":
+                c[s.endpoint] += 1
+                why.setdefault(s.endpoint, s.reason)
+        return [(ep, n, why[ep]) for ep, n in c.most_common()]
+
+    def as_dict(self) -> dict:
+        return {
+            "headline": self.headline(),
+            "by_domain": self.by_domain(),
+            "scope_gaps": [{"endpoint": e, "observations": n, "reason": r}
+                           for e, n, r in self.scope_gaps()],
+            "scores": [s.as_dict() for s in self.scores],
+            "series": [s.as_dict() for s in self.series],
+            "failures": self.failures,
+            "corpus_coverage": self.corpus_coverage,
+        }
+
+
+def _median(v: Sequence[float | None]) -> float | None:
+    vals = [float(x) for x in v if x is not None]
+    if not vals:
+        return None
+    return round(float(np.median(vals)), 4)
+
+
+def _frac(v: Sequence[bool | None]) -> float | None:
+    vals = [bool(x) for x in v if x is not None]
+    if not vals:
+        return None
+    return round(sum(vals) / len(vals), 3)
+
+
+# ---------------------------------------------------------------------------
+# the driver
+# ---------------------------------------------------------------------------
+
+
+def run_scorecard(
+    corpus: Corpus | None = None,
+    *,
+    domains: Sequence[str] | None = None,
+    compounds: Sequence[str] | None = None,
+    limit: int | None = None,
+    workers: int | None = None,
+    wall_budget_s: float = 300.0,
+    cache: str | Path | None = None,
+    progress: Callable[[str], None] | None = None,
+) -> Scorecard:
+    """Score the model against the corpus, one simulation per dose group.
+
+    ``cache`` points at a JSON file of compressed runs.  Scoring is cheap and
+    simulation is not, so a cached run is reused and only the readers are
+    re-applied; that makes it possible to change a reader, or add an
+    observation, and rescore in seconds.  The cache is keyed on compound,
+    dose, route, resolution and duration only, so it must be deleted when the
+    model's parameters change -- which is why the file carries the engine
+    fingerprint and the loader refuses a mismatch.
+    """
+    corpus = corpus or CORPUS
+    say = progress or (lambda _m: None)
+    requests, in_scope = plan(corpus, domains=domains, compounds=compounds)
+    if limit:
+        requests = requests[:limit]
+        keep = {(r.compound, r.dose_mg_kg, r.route) for r in requests}
+        in_scope = [o for o in in_scope
+                    if (o.compound, o.dose_mg_kg, o.route) in keep
+                    or o.compound in UNSTRUCTURED or o.compound not in STRUCTURES]
+
+    cache_path = Path(cache) if cache else None
+    runs: dict[str, dict[str, Any]] = {}
+    fingerprint = _fingerprint()
+    if cache_path and cache_path.exists():
+        blob = json.loads(cache_path.read_text())
+        if blob.get("fingerprint") == fingerprint:
+            runs = blob.get("runs", {})
+            say(f"reusing {len(runs)} cached simulations")
+        else:
+            say("cache fingerprint does not match the current model; ignoring it")
+
+    todo = [r for r in requests if r.key() not in runs]
+    failures: dict[str, str] = {}
+    t0 = time.perf_counter()
+    if todo:
+        workers = workers or max(1, min(8, (os.cpu_count() or 2) - 1))
+        say(f"{len(todo)} simulations to run on {workers} workers "
+            f"({len(requests) - len(todo)} already cached)")
+        done = 0
+        if workers == 1:
+            for req in todo:
+                key, out, err = _simulate_worker((req, wall_budget_s))
+                done += 1
+                if out is None:
+                    failures[key] = err
+                else:
+                    runs[key] = out
+                say(f"  [{done}/{len(todo)}] {key} {err or 'ok'}")
+        else:
+            with ProcessPoolExecutor(max_workers=workers) as pool:
+                futs = {pool.submit(_simulate_worker, (r, wall_budget_s)): r
+                        for r in todo}
+                for fut in as_completed(futs):
+                    key, out, err = fut.result()
+                    done += 1
+                    if out is None:
+                        failures[key] = err
+                    else:
+                        runs[key] = out
+                    say(f"  [{done}/{len(todo)}] {key} {err or 'ok'}")
+        if cache_path:
+            cache_path.parent.mkdir(parents=True, exist_ok=True)
+            cache_path.write_text(json.dumps(
+                {"fingerprint": fingerprint, "runs": runs}, indent=0))
+    wall = time.perf_counter() - t0
+
+    # -- apply the readers -------------------------------------------------
+    by_group: dict[tuple[str, float, str], RunRequest] = {
+        (r.compound, r.dose_mg_kg, r.route): r for r in requests}
+    scores: list[Score] = []
+    for obs in in_scope:
+        if obs.compound in UNSTRUCTURED:
+            scores.append(Score(
+                compound=obs.compound, endpoint=obs.endpoint,
+                dose_mg_kg=obs.dose_mg_kg, route=obs.route, region=obs.region,
+                observed=obs.value, predicted=None, status="out_of_scope",
+                mode="none", basis=obs.basis, evidence=obs.evidence.value,
+                reason=UNSTRUCTURED[obs.compound]))
+            continue
+        req = by_group.get((obs.compound, obs.dose_mg_kg, obs.route))
+        run = runs.get(req.key()) if req else None
+        if run is None:
+            scores.append(Score(
+                compound=obs.compound, endpoint=obs.endpoint,
+                dose_mg_kg=obs.dose_mg_kg, route=obs.route, region=obs.region,
+                observed=obs.value, predicted=None, status="no_run",
+                mode="none", basis=obs.basis, evidence=obs.evidence.value,
+                reason=failures.get(req.key(), "no simulation for this group")
+                if req else "not planned"))
+            continue
+        scores.append(_score_one(obs, _Shim(run["treated"]),
+                                 _Shim(run["vehicle"])))
+
+    series = _series_scores(in_scope, scores)
+    return Scorecard(scores=scores, series=series, runs=len(runs), wall_s=wall,
+                     failures=failures, corpus_coverage=corpus.coverage())
+
+
+def _series_scores(observations: Iterable[InVivoObs],
+                   scores: Sequence[Score]) -> list[SeriesScore]:
+    """Rank-correlate predicted against observed within each dose series.
+
+    This is the measure that cannot be satisfied by a gain.  Getting the
+    ordering of five doses right, at an endpoint whose magnitude the model
+    cannot express, still says the model's internal quantity moves with the
+    drug the way the animal's does.
+    """
+    index = {(s.compound, s.endpoint, s.dose_mg_kg, s.route, s.region): s
+             for s in scores}
+    groups: dict[tuple[str, str, str, str], list[InVivoObs]] = defaultdict(list)
+    for obs in observations:
+        groups[(obs.compound, obs.endpoint, obs.route, obs.region)].append(obs)
+    out: list[SeriesScore] = []
+    for (compound, endpoint, route, region), rows in sorted(groups.items()):
+        rows = sorted(rows, key=lambda r: r.dose_mg_kg)
+        if len(rows) < 3:
+            continue
+        doses, obsv, pred = [], [], []
+        for r in rows:
+            s = index.get((r.compound, r.endpoint, r.dose_mg_kg, r.route,
+                           r.region))
+            if s is None or s.status != "scored" or s.predicted is None:
+                continue
+            doses.append(r.dose_mg_kg)
+            obsv.append(r.value)
+            pred.append(s.predicted)
+        if len(doses) < 3:
+            continue
+        out.append(SeriesScore(compound=compound, endpoint=endpoint,
+                               route=route, region=region, n_doses=len(doses),
+                               spearman=_spearman(obsv, pred),
+                               observed=obsv, predicted=pred, doses=doses))
+    return out
+
+
+def _fingerprint() -> str:
+    """A hash over every parameter value in the assembled organism.
+
+    Two scorecards are comparable only if they came from the same model, and
+    the cheapest way to be sure is to hash the parameter audit.  Any change to
+    any engine's parameters invalidates every cached run, which is the correct
+    behaviour even though it is the expensive one.
+    """
+    import hashlib
+
+    rat = VirtualRat()
+    orc, _handles = rat.build(VEHICLE, _config("integrated", 0.05,
+                                               wall_budget_s=60.0))
+    h = hashlib.sha256()
+    for row in orc.audit():
+        h.update(f"{row['model']}.{row['name']}={row['value']!r};".encode())
+    return h.hexdigest()[:16]
+
+
+# ---------------------------------------------------------------------------
+# rendering
+# ---------------------------------------------------------------------------
+
+
+def render_scorecard(card: Scorecard, *, worst: int = 12) -> str:
+    h = card.headline()
+    L: list[str] = []
+    L.append("=" * 78)
+    L.append("TWIN SCORECARD -- the organism against the in vivo rat corpus")
+    L.append("=" * 78)
+    L.append("")
+    L.append(f"observations addressed : {h['observations']}")
+    L.append(f"  scored               : {h['scored']}")
+    L.append(f"  out of scope         : {h['out_of_scope']}")
+    L.append(f"  failed               : {h['failed']}")
+    L.append(f"simulations            : {h['simulations']} "
+             f"({h['wall_minutes']} wall minutes)")
+    L.append("")
+    L.append("magnitude agreement (ratio endpoints)")
+    L.append(f"  median fold error    : {_fmt(h['median_fold_error'])}x")
+    L.append(f"  within 2x            : {_pct(h['within_2x'])}")
+    L.append(f"  within 3x            : {_pct(h['within_3x'])}")
+    L.append("direction agreement")
+    L.append(f"  sign of effect        : {_pct(h['sign_agreement'])}")
+    L.append("dose-ordering agreement (rank correlation within a series)")
+    L.append(f"  median Spearman       : {_fmt(h['median_series_spearman'])}")
+    L.append(f"  series with rho>=0.5  : {_pct(h['series_monotone_agreement'])}")
+    L.append("")
+    L.append("-" * 78)
+    L.append("BY DOMAIN")
+    L.append("-" * 78)
+    L.append(f"{'domain':14s} {'obs':>5s} {'scor':>5s} {'oos':>4s} "
+             f"{'fold':>7s} {'<2x':>6s} {'sign':>6s} {'rho':>6s}")
+    for dom, d in card.by_domain().items():
+        fold = (None if d["median_abs_log2_error"] is None
+                else 2 ** d["median_abs_log2_error"])
+        L.append(f"{dom:14s} {d['observations']:5d} {d['scored']:5d} "
+                 f"{d['out_of_scope']:4d} {_fmt(fold):>7s} "
+                 f"{_pct(d['fold_error_within_2x']):>6s} "
+                 f"{_pct(d['sign_agreement']):>6s} "
+                 f"{_fmt(d['median_series_spearman']):>6s}")
+    L.append("")
+    L.append("-" * 78)
+    L.append(f"WORST {worst} SCORED OBSERVATIONS")
+    L.append("-" * 78)
+    for s in card.worst(worst):
+        L.append(f"  {s.compound:16s} {s.endpoint:34s} {s.dose_mg_kg:7g} mg/kg "
+                 f"obs={s.observed:9.3g} pred={_fmt(s.predicted):>9s} "
+                 f"err={s.error:.2f}")
+    L.append("")
+    L.append("-" * 78)
+    L.append("OUT OF SCOPE: WHAT THE MODEL CANNOT REPRESENT")
+    L.append("-" * 78)
+    for ep, n, reason in card.scope_gaps():
+        L.append(f"  {ep:36s} {n:4d} observations")
+        L.append(f"      {reason}")
+    if card.failures:
+        L.append("")
+        L.append("-" * 78)
+        L.append("SIMULATION FAILURES")
+        L.append("-" * 78)
+        for k, v in sorted(card.failures.items()):
+            L.append(f"  {k}: {v}")
+    L.append("")
+    L.append("Every corpus row used here is hand-entered literature consensus "
+             "tagged NOMINAL unless")
+    L.append("ingestion has replaced it; `rattus ingest` substitutes primary "
+             "measurements and the")
+    L.append("per-row evidence class travels into this table, so the two are "
+             "never pooled silently.")
+    return "\n".join(L)
+
+
+def _fmt(v: float | None) -> str:
+    return "n/a" if v is None else f"{v:.3g}"
+
+
+def _pct(v: float | None) -> str:
+    return "n/a" if v is None else f"{100.0 * v:.0f}%"
