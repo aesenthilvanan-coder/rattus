@@ -192,10 +192,14 @@ def test_scoring_a_perfect_prediction_gives_zero_error():
                     units="percent", basis="percent_of_baseline",
                     dose_mg_kg=1.0, route="ip", window_min=(0.0, 60.0),
                     region="dorsal_striatum")
-    treated = twin._Shim({"transmitters": [
-        {"pool": "DA_dorsal_striatum", "concentration_uM": 0.04}]})
-    vehicle = twin._Shim({"transmitters": [
-        {"pool": "DA_dorsal_striatum", "concentration_uM": 0.01}]})
+    # A dialysis observation is a statistic over its window, so a result it
+    # can be scored against has to carry the trajectory, not one end value.
+    treated = twin._Shim({"timeseries": {
+        "neural_time_h": [0.0, 0.25, 0.5, 0.75, 1.0],
+        "transmitter_DA_dorsal_striatum_uM": [0.01, 0.04, 0.03, 0.02, 0.015]}})
+    vehicle = twin._Shim({"timeseries": {
+        "neural_time_h": [0.0, 0.25, 0.5, 0.75, 1.0],
+        "transmitter_DA_dorsal_striatum_uM": [0.01] * 5}})
     s = twin._score_one(obs, treated, vehicle)
     assert s.status == "scored" and s.mode == "magnitude"
     assert s.error == pytest.approx(0.0, abs=1e-9)
@@ -1350,3 +1354,284 @@ def test_the_run_cache_notices_a_change_the_parameter_audit_cannot_see():
         "a source change left the cache fingerprint unchanged, so a scorecard "
         "can silently report a previous model's results")
     assert tw._fingerprint() == first, "restoring the file did not restore it"
+
+
+def _fake_run(minutes, values, pool="DA_dorsal_striatum"):
+    """Minimal stand-in exposing just what the dialysis reader reads."""
+    import types
+
+    return types.SimpleNamespace(timeseries={
+        "neural_time_h": [m / 60.0 for m in minutes],
+        f"transmitter_{pool}_uM": list(values),
+    })
+
+
+def test_a_windowed_observation_is_not_read_at_the_end_of_the_run():
+    """The window is a stated field and the reader has to honour it.
+
+    `read_dialysis` used to take the concentration at the end of the
+    simulation and compare it with a number measured over a two-hour window.
+    For amphetamine in dorsal striatum the model peaks at 8.1x twenty-two
+    minutes after dosing -- which is when microdialysis sees amphetamine peak
+    -- and has decayed to 1.7x by two hours, against a measured 11.5x. The old
+    reading was wrong by sevenfold before the model had been judged, and it was
+    wrong in the direction that made the model look worse, which is why it
+    survived: nobody audits a number that flatters nothing.
+    """
+    from rattus.data.literature import InVivoObs
+
+    minutes = [0, 20, 40, 60, 90, 120]
+    treated = _fake_run(minutes, [1.0, 10.0, 6.0, 3.0, 1.6, 1.2])
+    vehicle = _fake_run(minutes, [1.0, 1.0, 1.0, 1.0, 1.0, 1.0])
+
+    def obs(**kw):
+        return InVivoObs(
+            compound="probe", endpoint="dialysis.dopamine", value=1000.0,
+            units="percent", basis="percent_of_baseline", dose_mg_kg=2.0,
+            route="ip", window_min=(0.0, 120.0), region="dorsal_striatum",
+            **kw)
+
+    # unstated: the field's convention is the peak effect
+    assert twin.read_dialysis(treated, vehicle, obs()) == pytest.approx(1000.0)
+    # and each declared statistic is honoured
+    assert twin.read_dialysis(
+        treated, vehicle, obs(window_statistic="peak")) == pytest.approx(1000.0)
+    assert twin.read_dialysis(
+        treated, vehicle, obs(window_statistic="endpoint")
+    ) == pytest.approx(120.0)
+    mean = twin.read_dialysis(treated, vehicle, obs(window_statistic="mean"))
+    assert 300.0 < mean < 500.0, mean
+
+
+def test_a_window_the_simulation_does_not_reach_is_refused():
+    """Better out of scope than scored against whatever the run happened to end on."""
+    from rattus.data.literature import InVivoObs
+
+    treated = _fake_run([0, 10, 20], [1.0, 4.0, 2.0])
+    vehicle = _fake_run([0, 10, 20], [1.0, 1.0, 1.0])
+    late = InVivoObs(
+        compound="probe", endpoint="dialysis.dopamine", value=200.0,
+        units="percent", basis="percent_of_baseline", dose_mg_kg=2.0,
+        route="ip", window_min=(180.0, 240.0), region="dorsal_striatum")
+    with pytest.raises(twin.OutOfScope):
+        twin.read_dialysis(treated, vehicle, late)
+
+
+def test_a_suppression_is_read_as_a_trough_not_a_rebound():
+    """The peak statistic has to follow the effect's own sign.
+
+    An inhibitor drives a pool down; taking the maximum of the fold series
+    would return the pre-drug baseline or a late rebound and score the
+    suppression as no effect at all.
+    """
+    from rattus.data.literature import InVivoObs
+
+    treated = _fake_run([0, 20, 40, 60], [1.0, 0.3, 0.5, 1.05])
+    vehicle = _fake_run([0, 20, 40, 60], [1.0, 1.0, 1.0, 1.0])
+    obs = InVivoObs(
+        compound="probe", endpoint="dialysis.dopamine", value=30.0,
+        units="percent", basis="percent_of_baseline", dose_mg_kg=1.0,
+        route="ip", window_min=(0.0, 60.0), region="dorsal_striatum")
+    assert twin.read_dialysis(treated, vehicle, obs) == pytest.approx(30.0)
+
+
+def test_a_result_without_trajectories_is_out_of_scope_not_a_failure():
+    """A run that cannot answer a windowed row must say so in words.
+
+    Cached runs written before the transmitter trajectories were retained do
+    not carry them, and the reader reaches for them.  Without care that is an
+    AttributeError, which the scorecard records as a simulation *failure* --
+    blaming the organism for a missing field in a cache file.  The distinction
+    matters because failures are what you investigate and scope gaps are what
+    you read.
+    """
+    from rattus.data.literature import InVivoObs
+
+    obs = InVivoObs(compound="x", endpoint="dialysis.dopamine", value=400.0,
+                    units="percent", basis="percent_of_baseline",
+                    dose_mg_kg=1.0, route="ip", window_min=(0.0, 60.0),
+                    region="dorsal_striatum")
+    stale = twin._Shim({"transmitters": [
+        {"pool": "DA_dorsal_striatum", "concentration_uM": 0.04}]})
+    with pytest.raises(twin.OutOfScope) as exc:
+        twin.read_dialysis(stale, stale, obs)
+    assert "trajectory" in str(exc.value)
+
+    scored = twin._score_one(obs, stale, stale)
+    assert scored.status == "out_of_scope", scored.status
+
+
+def test_predicting_no_effect_is_not_a_directional_success():
+    """The sign test must not count a flat prediction as an increase.
+
+    `(pred >= 1) == (obs >= 1)` puts *no effect* on the same side of the
+    comparison as *an increase*, so a model that predicted a pool would not
+    move at all scored a directional success against a measured doubling. On
+    the corpus pass that wrote this test, 32 of 217 scored rows were collecting
+    agreement that way, and the headline sign figure read 91.5% where the
+    dead-banded one was 73.7%. The compounds doing it are real misses the
+    model has no mechanism for -- MDMA on accumbens dopamine, venlafaxine on
+    cortical noradrenaline, modafinil, thioperamide, THC -- which is exactly
+    what a direction metric exists to surface.
+    """
+    agree = twin._directions_agree
+    # a flat prediction agrees with nothing but a flat observation
+    assert not agree(1.0, 2.2)
+    assert not agree(1.0, 0.5)
+    assert agree(1.0, 1.0)
+    assert agree(1.0, 1.0 + twin.SIGN_DEAD_BAND / 2)
+    # real directions still behave
+    assert agree(2.0, 1.5) and agree(0.5, 0.8)
+    assert not agree(2.0, 0.5) and not agree(0.5, 2.0)
+    # The band is set by the corpus's own null results, which are entered as
+    # the numbers their papers printed rather than as exactly 1.0: a value
+    # within it must read as no effect, and a clearly reported effect must not.
+    from rattus.data.literature import CORPUS
+    folds = [abs(o.as_fold() - 1.0) for o in CORPUS
+             if o.basis in ("percent_of_baseline", "fraction_of_baseline",
+                            "fraction_of_vehicle")
+             and o.as_fold() is not None]
+    nulls = [f for f in folds if f <= 0.02]
+    assert nulls, "no near-null rows left to calibrate the band against"
+    for f in nulls:
+        assert twin._direction(1.0 + f) == 0, f
+    for f in (0.10, 0.35, 1.0):
+        assert twin._direction(1.0 + f) == 1 and twin._direction(1.0 - f) == -1
+
+
+def test_a_flat_prediction_against_a_measured_rise_is_scored_as_disagreement():
+    """End to end through the scorer, not just the helper."""
+    from rattus.data.literature import InVivoObs
+
+    obs = InVivoObs(compound="x", endpoint="dialysis.dopamine", value=220.0,
+                    units="percent", basis="percent_of_baseline",
+                    dose_mg_kg=3.0, route="ip", window_min=(0.0, 60.0),
+                    region="nucleus_accumbens")
+    flat = twin._Shim({"timeseries": {
+        "neural_time_h": [0.0, 0.25, 0.5, 0.75, 1.0],
+        "transmitter_DA_accumbens_uM": [0.008] * 5}})
+    s = twin._score_one(obs, flat, flat)
+    assert s.status == "scored" and s.mode == "magnitude"
+    assert s.sign_agrees is False, s.sign_agrees
+
+
+def test_a_compound_the_model_cannot_place_is_out_of_scope_downstream():
+    """An inert organism is not a prediction of no effect.
+
+    The affinity model refuses a target whose nearest annotated ligand is
+    below its similarity floor. For twenty of the corpus's eighty-two
+    compounds every target is refused that way -- MK-801, DOI, MDMA,
+    pentobarbital, THC, venlafaxine and modafinil among them -- so the
+    organism never moves and 138 corpus rows were being scored against that
+    stillness, collecting credit or blame for an answer the model never gave.
+
+    Declining the affinity is correct. The refusal has to travel downstream
+    with it.
+    """
+    from rattus.data.literature import InVivoObs
+
+    inert = twin._Shim({"interactions": [], "timeseries": {
+        "neural_time_h": [0.0, 0.5, 1.0],
+        "transmitter_DA_accumbens_uM": [0.008] * 3}})
+
+    pd_row = InVivoObs(compound="MDMA", endpoint="dialysis.dopamine",
+                       value=220.0, units="percent",
+                       basis="percent_of_baseline", dose_mg_kg=3.0, route="ip",
+                       window_min=(0.0, 60.0), region="nucleus_accumbens")
+    s = twin._score_one(pd_row, inert, inert)
+    assert s.status == "out_of_scope", s.status
+    assert "inert" in s.reason and "not a prediction" in s.reason
+
+    # a compound that does engage something is still scored
+    engaged = twin._Shim({"interactions": [{"target": "DAT"}], "timeseries": {
+        "neural_time_h": [0.0, 0.5, 1.0],
+        "transmitter_DA_accumbens_uM": [0.008, 0.02, 0.012]}})
+    veh = twin._Shim({"interactions": [], "timeseries": {
+        "neural_time_h": [0.0, 0.5, 1.0],
+        "transmitter_DA_accumbens_uM": [0.008] * 3}})
+    assert twin._score_one(pd_row, engaged, veh).status == "scored"
+
+
+def test_pharmacokinetics_is_still_scored_for_an_inert_compound():
+    """A free fraction comes from the structure, not from what it binds.
+
+    Valproate engages no target in this model and its `pk.fu_plasma` row is
+    still a fair test of the binding model, so the downstream refusal must not
+    swallow it.
+    """
+    from rattus.data.literature import InVivoObs
+
+    inert = twin._Shim({"interactions": [],
+                        "disposition": {"fu_plasma": 0.3}})
+    row = InVivoObs(compound="valproate", endpoint="pk.fu_plasma", value=0.02,
+                    units="fraction", basis="absolute", dose_mg_kg=10.0,
+                    route="iv", window_min=(0.0, 1.0))
+    s = twin._score_one(row, inert, inert)
+    assert s.status == "scored", (s.status, s.reason)
+
+
+def test_most_of_the_corpus_is_pharmacologically_reachable():
+    """How many corpus compounds the organism cannot engage at all.
+
+    This was twenty of eighty-two, covering 138 of 1,159 rows: the affinity
+    gate refused every target for MK-801, DOI, MDMA, THC, venlafaxine,
+    modafinil and others, so the organism was inert to them and those rows
+    were scored against its stillness. The targets existed; the evidence did
+    not. Supplying measured affinities -- the remedy the gate is designed to
+    accept -- brought it to nine compounds and 37 rows.
+
+    The bound is deliberately loose. It is here to stop the census growing
+    back unnoticed, not to pin a number: a new corpus compound with no
+    affinity data is a legitimate state, and this test says so in the failure
+    message rather than forbidding it.
+    """
+    from rattus.calibrate import _compounds
+    from rattus.data.literature import CORPUS
+    from rattus.engines.molecular import MolecularEngine
+
+    names = sorted({o.compound for o in CORPUS} - {"vehicle"})
+    rows = {n: sum(1 for o in CORPUS if o.compound == n) for n in names}
+    cm = _compounds(names)
+    eng = MolecularEngine()
+
+    inert = []
+    for n in names:
+        c = cm.get(n)
+        if c is None or len(eng.profile(c)) == 0:
+            inert.append(n)
+    inert_rows = sum(rows[n] for n in inert)
+    total = sum(rows.values())
+
+    assert inert_rows <= 0.06 * total, (
+        f"{len(inert)} of {len(names)} compounds engage no target, covering "
+        f"{inert_rows} of {total} corpus rows: {sorted(inert)}. Either add the "
+        "affinity, or add the target, or raise this bound deliberately")
+
+
+def test_the_compounds_that_were_unplaceable_are_placed_at_the_right_targets():
+    """Not just placed -- placed where the pharmacology says.
+
+    A compound can be rescued from the applicability gate and still be wrong,
+    so each of these asserts the target that matters for it rather than merely
+    that something was found.
+    """
+    from rattus.calibrate import _compounds
+    from rattus.engines.molecular import MolecularEngine
+
+    expected = {
+        "MK-801": "NMDA", "DOI": "5HT2A", "THC": "CB1", "MDMA": "NET",
+        "venlafaxine": "SERT", "modafinil": "DAT", "WAY-100635": "5HT1A",
+        "dofetilide": "hERG", "harmaline": "MAO_A", "fenfluramine": "SERT",
+        "tramadol": "MOR",
+    }
+    eng = MolecularEngine()
+    cm = _compounds(sorted(expected))
+    for name, target in expected.items():
+        prof = eng.profile(cm[name])
+        hits = {i.target for i in prof}
+        assert target in hits, f"{name}: expected {target}, got {sorted(hits)}"
+
+    # and the false positive that adding tramadol created is suppressed by an
+    # explicit inactive rather than by loosening the gate
+    ven = {i.target: i.pKi for i in eng.profile(cm["venlafaxine"])}
+    assert ven.get("MOR", 0.0) < 5.5, ven

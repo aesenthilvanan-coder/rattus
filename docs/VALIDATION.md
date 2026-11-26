@@ -221,6 +221,88 @@ audit and into every report. `rattus describe` states whether disposition came
 from the textbook priors or from a fit, against how many observations, and at
 what cross-validated error.
 
+## The direction metric counted "no effect" as an increase
+
+`sign_agrees` was `(pred_fold >= 1.0) == (obs_fold >= 1.0)`, which puts *no
+effect* on the same side of the comparison as *an increase*. A model that
+predicted a pool would not move at all therefore scored a directional success
+against a measured doubling.
+
+It was not a corner case. On the corpus pass that found it, 40 of 217 scored
+rows were collecting agreement that way, and the headline figure read **91.5%**
+where the dead-banded figure was **70.5%**. The compounds doing it are real
+misses with no mechanism behind them at all: MDMA on accumbens dopamine,
+venlafaxine on cortical noradrenaline, modafinil, thioperamide on cortical
+histamine, THC. Surfacing exactly that is what a direction metric is for.
+
+A value within three per cent of baseline is now read as no effect on either
+side of the comparison, and a flat prediction agrees only with a flat
+observation. Three per cent is set by the corpus's own null results rather than
+chosen: a paper reporting no significant effect is entered here as the number
+it printed, so reboxetine's locomotion appears as 0.98 of vehicle and
+amphetamine's grip strength as 1.02, and a band below those would read a null
+*observation* as a direction -- the same error pointing the other way. The next
+effects up are 4%.
+
+Corrected, the two mechanism changes in this session improved direction as well
+as magnitude, where the broken metric had shown direction getting worse:
+
+| | drainage split | + windowed reader + turnover-scaled releaser |
+|---|---|---|
+| median fold error | 2.09x | 1.88x |
+| within 2x | 49% | 52% |
+| sign, as previously reported | 91.5% | 85.0% |
+| sign, three per cent dead band | 70.5% | 75.1% |
+| rows predicting no effect at all | 40 | 31 |
+| dose-ordering, rho >= 0.5 | 95% | 100% |
+
+The honest direction figure is three quarters, not nine tenths, and the
+thirty-one rows the model has nothing to say about are a work list rather than
+a rounding error.
+
+## A windowed observation was being read at the end of the run
+
+Every dialysis row states a measurement window, almost always `(0, 120)`
+minutes, and `read_dialysis` ignored it: it took the transmitter concentration
+at the end of the simulation and compared that with the row. The two are not
+the same quantity. For amphetamine in dorsal striatum this model's trajectory
+peaks at 12.9-fold twenty-two minutes after dosing -- which is when
+microdialysis sees amphetamine peak -- and has fallen to 2.1-fold by two
+hours, against a measured 11.5-fold. The reading was wrong by sixfold before
+the model had been judged at all.
+
+It was wrong in the direction that made the model look worse, which is why it
+survived: an error that flatters nothing attracts no audit. The reader now
+takes a statistic over the stated window, rows carry a `window_statistic`
+field, and where a row does not state one the peak is used, because a
+drug-challenge value reported as percent of baseline is conventionally the
+peak effect. The convention is the justification; the score is not. The
+alternative in place before was not a window statistic at all.
+
+A suppression is read as a trough rather than as a late rebound, which a plain
+maximum would have scored as no effect, and a window the simulation does not
+reach is refused rather than answered from whatever the run happened to end
+on. All three are asserted in the suite.
+
+## One result in this session was not reproducible, and is discarded
+
+A probe run of cocaine at 10 mg/kg reported peak dopamine fold changes of
+5.31x in dorsal striatum, 1.47x in accumbens and 1.00x in cortex. Four later
+runs -- two code versions, with and without a preceding amphetamine
+simulation in the same process, on fresh and reused organisms -- all agree on
+5.39x, 4.86x and 3.54x, to within one per cent. The code path for cocaine is
+provably identical across those versions, because cocaine's releasing efficacy
+is annotated at zero and the term that changed is multiplied by it.
+
+Three hypotheses were tested and all are false: the runs are bit-deterministic
+across repeats; no state leaks between two simulations on one organism, which
+was checked directly; and the pool specifications are frozen dataclasses built
+fresh per engine, so there is no shared mutable to carry an excursion forward.
+The outlier is therefore recorded as unexplained and discarded rather than
+rationalised. Nothing here rests on it: the amphetamine comparison that
+motivated the change ran first in both probes and reproduced to within two per
+cent.
+
 ## The run cache had to be able to see a change the audit cannot
 
 `rattus twin` caches its simulations so that a change to the *scoring* can be

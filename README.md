@@ -199,9 +199,10 @@ moves acetylcholine and nothing else; fluoxetine moves serotonin twenty-fold
 and dopamine not at all; cocaine moves all three monoamines together.
 
 **Two numbers in this table are wrong, and the reasons are known.** Amphetamine
-raises cortical dopamine 37-fold where the measured rise is single-digit, and
-its striatal rise, 2.1-fold, is smaller than cocaine's, which inverts the real
-pharmacology. The direction of the cortical asymmetry is right — cortical
+raises cortical dopamine 37-fold where the corpus measures 8.8-fold at this
+dose, and its striatal rise, 2.1-fold, is smaller than cocaine's, which inverts
+the real pharmacology -- the measured striatal rise is 11.5-fold. The measured
+cortex-to-striatum ratio is 0.77; the model's is 17. The direction of the cortical asymmetry is right — cortical
 dopamine is cleared by the noradrenaline transporter, which amphetamine binds
 more tightly than the dopamine transporter — but the magnitude is not. A
 releaser's fold change goes as ``(Km + basal)/basal``, so it amplifies any

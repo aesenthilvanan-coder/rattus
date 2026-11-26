@@ -111,6 +111,7 @@ SITE_TO_TISSUE = {
 }
 
 
+
 # ---------------------------------------------------------------------------
 # affinity prior
 # ---------------------------------------------------------------------------
@@ -308,6 +309,47 @@ AFFINITY_PRIOR: dict[str, dict] = {
         "smiles": "O=C1Nc2ccccc2CC1CCN1CCN(CC1)c1nsc2ccccc12",
         "pKi": {"D2": 8.8, "5HT2A": 9.4, "5HT1A": 8.4, "A1A": 7.8, "H1": 6.8},
     },
+    # -- compounds the applicability gate could not place -----------------
+    #
+    # Each of these appears in the in vivo corpus with measured effects while
+    # the affinity model refused every target for it, so the organism was
+    # pharmacologically inert to it and 101 corpus rows were being scored
+    # against that stillness.  The targets were all present already -- NMDA,
+    # CB1, 5-HT2A and the rest -- so what was missing was evidence, not
+    # mechanism, and supplying a measured affinity is the remedy the
+    # applicability gate is designed to accept.
+    #
+    # These are literature-consensus values hand-entered at the same evidence
+    # class as the rest of this table, which is to say approximations good to
+    # perhaps half a log unit, against a model whose own compound-wise
+    # cross-validated error is about 1.3 pKi.  Every structure here was
+    # checked against its published molecular weight before its affinity was
+    # attached; U-50488 is absent because its structure in this repository
+    # disagrees with the published weight by 50 daltons and needs resolving
+    # from a primary source before anything is keyed to it.
+    "MK-801": {"smiles": 'CC12c3ccccc3CC(c3ccccc31)N2', "pKi": {"NMDA": 8.3}},
+    "DOI": {"smiles": 'CC(N)Cc1cc(OC)c(I)cc1OC', "pKi": {"5HT2A": 8.8, "5HT2C": 8.4}},
+    "THC": {"smiles": 'CCCCCc1cc(O)c2c(c1)OC(C)(C)C1CCC(C)=CC21', "pKi": {"CB1": 7.4}},
+    "MDMA": {"smiles": 'CC(NC)Cc1ccc2OCOc2c1',
+             "pKi": {"SERT": 5.7, "NET": 6.0, "DAT": 5.2}},
+    # Venlafaxine carries an explicit *inactive* at the mu-opioid receptor.
+    # Adding tramadol's opioid affinity above gave venlafaxine a predicted
+    # pKi of 6.7 there, inherited by similarity: the two really are close --
+    # both are phenyl-cyclohexanol amines -- and the kernel had no reason to
+    # separate them.  Venlafaxine does not bind the receptor at any relevant
+    # concentration, so the remedy is to supply that fact rather than to widen
+    # the applicability gate.  An explicit inactive is evidence in exactly the
+    # way an affinity is.
+    "venlafaxine": {"smiles": 'COc1ccc(C(CN(C)C)C2(O)CCCCC2)cc1',
+                    "pKi": {"SERT": 7.0, "NET": 5.7, "MOR": 4.3}},
+    "modafinil": {"smiles": 'NC(=O)CS(=O)C(c1ccccc1)c1ccccc1', "pKi": {"DAT": 5.4}},
+    "WAY-100635": {"smiles": 'COc1ccccc1N1CCN(CCN(C(=O)C2CCCCC2)c2ccccn2)CC1', "pKi": {"5HT1A": 9.4}},
+    "dofetilide": {"smiles": 'CN(CCOc1ccc(NS(C)(=O)=O)cc1)CCc1ccc(NS(C)(=O)=O)cc1', "pKi": {"hERG": 7.7}},
+    "harmaline": {"smiles": 'CC1=NCCc2c1[nH]c1cc(OC)ccc21', "pKi": {"MAO_A": 7.3}},
+    "fenfluramine": {"smiles": 'CCNC(C)Cc1cccc(C(F)(F)F)c1', "pKi": {"SERT": 6.3}},
+    "tramadol": {"smiles": 'COc1cccc(C2(O)CCCCC2CN(C)C)c1',
+                 "pKi": {"MOR": 5.7, "NET": 5.5, "SERT": 5.3}},
+
 }
 
 #: experimental octanol/water logP, for calibrating the atom-contribution model

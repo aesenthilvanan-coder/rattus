@@ -128,6 +128,47 @@ _DELTA_SCALE = {
 Reader = Callable[[SimulationResult, SimulationResult, InVivoObs], float]
 
 
+#: Fold change within which a value is treated as *no effect* rather than as a
+#: direction, on either side of the comparison.
+#:
+#: Three per cent, set by what the corpus's own null results look like.  A
+#: paper reporting no significant effect is entered here as the number it
+#: printed, so reboxetine's locomotion appears as 0.98 of vehicle, amphetamine's
+#: grip strength as 1.02 and ibuprofen's tail-flick latency as 1.02.  Those are
+#: null results, and a band below them would read a null *observation* as a
+#: direction -- the same error as reading a null prediction as one, pointing
+#: the other way.  The next effects up are 4% and are plausibly real, so the
+#: band sits between them.
+SIGN_DEAD_BAND = 0.03
+
+
+def _direction(fold: float) -> int:
+    """-1, 0 or +1: down, no effect, up."""
+    if fold > 1.0 + SIGN_DEAD_BAND:
+        return 1
+    if fold < 1.0 - SIGN_DEAD_BAND:
+        return -1
+    return 0
+
+
+def _directions_agree(pred_fold: float, obs_fold: float) -> bool:
+    """Whether a prediction and an observation point the same way.
+
+    The test used to be ``(pred >= 1) == (obs >= 1)``, which puts *no effect*
+    and *an increase* on the same side of the comparison.  A model that
+    predicted a pool would not move at all therefore scored a directional
+    success against a measured doubling, and 32 of 217 scored rows were
+    collecting agreement that way: the headline figure read 91.5% where the
+    dead-banded one was 73.7%.
+
+    Predicting nothing where something happens is a directional failure, not a
+    neutral outcome, so a flat prediction agrees only with a flat observation.
+    This lowers the number, which is the point -- it was measuring the wrong
+    thing in the flattering direction.
+    """
+    return _direction(pred_fold) == _direction(obs_fold)
+
+
 def _ratio(treated: float | None, vehicle: float | None, obs: InVivoObs) -> float:
     """Express a treated/vehicle ratio in the observation's own basis."""
     if treated is None or vehicle is None:
@@ -174,6 +215,67 @@ def read_stereotypy(t, v, obs):
     return _ethogram(t, "stereotypy")
 
 
+#: What statistic to take over an observation's window when the row does not
+#: say.  A drug-challenge microdialysis value reported as percent of baseline
+#: is conventionally the peak effect, which is why this is the default.
+#:
+#: The convention is the justification, not the score.  What it replaces was
+#: not a window statistic at all: the reader took the concentration at the end
+#: of the simulation and compared it with a number measured over a two-hour
+#: window, ignoring the window the row states.  For amphetamine in dorsal
+#: striatum the model peaks at 8.1x twenty-two minutes after dosing -- which is
+#: when microdialysis sees amphetamine peak -- and has fallen to 1.7x by two
+#: hours, against a measured 11.5x.  The old reading was wrong by sevenfold
+#: before the model had been judged, and in the direction that made the model
+#: look worse, which is why it survived so long.
+DEFAULT_WINDOW_STATISTIC = "peak"
+
+
+def _window_fold(t, v, obs, pool: str) -> float:
+    """Treated-over-vehicle fold for ``pool``, as a statistic over the window.
+
+    The vehicle is reduced to its own mean over the window first: an untreated
+    animal is stationary by construction here, so its mean is its level, and
+    using it rather than a matched instant keeps a stray solver step in the
+    vehicle run from moving the ratio.
+    """
+    key = f"transmitter_{pool}_uM"
+    # `getattr` rather than attribute access: a cached run from before the
+    # trajectories were retained, or any other result without them, has to
+    # come back as a stated out-of-scope rather than as an opaque failure.
+    t_ts = getattr(t, "timeseries", None) or {}
+    v_ts = getattr(v, "timeseries", None) or {}
+    tt = np.asarray(t_ts.get("neural_time_h", []), dtype=float)
+    ct = np.asarray(t_ts.get(key, []), dtype=float)
+    cv = np.asarray(v_ts.get(key, []), dtype=float)
+    if tt.size == 0 or ct.size != tt.size or cv.size == 0:
+        raise OutOfScope(
+            f"no recorded trajectory for {pool}, so the observation's window "
+            "cannot be honoured")
+    base = float(cv.mean())
+    if base <= 0:
+        raise OutOfScope("the vehicle animal's level is zero, so no ratio exists")
+
+    lo, hi = obs.window_min
+    minutes = tt * 60.0
+    inside = (minutes >= lo - 1e-9) & (minutes <= hi + 1e-9)
+    if not inside.any():
+        raise OutOfScope(
+            f"the simulation covers {minutes[-1]:.0f} min and the observation's "
+            f"window is {lo:.0f}-{hi:.0f} min, which it does not reach")
+    fold = ct[inside] / base
+
+    stat = obs.window_statistic or DEFAULT_WINDOW_STATISTIC
+    if stat == "peak":
+        # the extremum, on whichever side of baseline the effect lies, so that
+        # a suppression is read as a trough rather than as its own rebound
+        return float(fold.max() if abs(fold.max() - 1.0) >= abs(fold.min() - 1.0)
+                     else fold.min())
+    if stat == "mean":
+        return float(fold.mean())
+    return float(fold[-1])
+
+
 def read_dialysis(t, v, obs):
     transmitter = obs.measure
     key = (transmitter, obs.region)
@@ -181,12 +283,8 @@ def read_dialysis(t, v, obs):
         raise OutOfScope(
             f"no model pool represents {transmitter} in {obs.region or 'an unstated region'}")
     pool, _alias = _POOL_FOR[key]
-    def conc(res):
-        for row in res.transmitters:
-            if row["pool"] == pool:
-                return float(row["concentration_uM"])
-        return None
-    return _ratio(conc(t), conc(v), obs)
+    r = _window_fold(t, v, obs, pool)
+    return 100.0 * r if obs.basis == "percent_of_baseline" else r
 
 
 def read_occupancy(t, v, obs):
@@ -695,9 +793,17 @@ def _compress_part(res: SimulationResult) -> dict[str, Any]:
         "gait": res.gait,
         "confidence": res.confidence,
         "warnings": res.warnings,
+        # The transmitter trajectories travel with the compressed run because
+        # the dialysis reader needs them: its observations are statistics over
+        # a stated window, and a single end-of-run value cannot answer them.
+        # Eleven pools at the recording rate is a few hundred floats, which is
+        # nothing beside the arrays this discards.
         "timeseries": {k: res.timeseries.get(k)
-                       for k in ("time_h", "plasma_uM", "brain_uM")
-                       if k in res.timeseries},
+                       for k in ("time_h", "plasma_uM", "brain_uM",
+                                 "neural_time_h")
+                       if k in res.timeseries}
+        | {k: v for k, v in res.timeseries.items()
+           if k.startswith("transmitter_")},
     }
 
 
@@ -741,12 +847,57 @@ class Score:
         return asdict(self)
 
 
+#: Domains whose observations are downstream of target engagement.  Everything
+#: here needs the molecular engine to have found *something* for the compound;
+#: ``pk`` does not, because a free fraction or a clearance comes from the
+#: structure's physical chemistry whether or not the molecule binds anything.
+PHARMACODYNAMIC_DOMAINS = frozenset({
+    "dialysis", "occupancy", "locomotion", "behaviour", "motor", "cognition",
+    "endocrine", "physiology", "nociception",
+})
+
+
+def _require_a_pharmacology(obs: InVivoObs, treated) -> None:
+    """Refuse a downstream endpoint when the compound engaged no target at all.
+
+    The affinity model has an applicability gate: a target whose nearest
+    annotated ligand is below a similarity floor is reported as not assessable
+    rather than predicted.  For twenty of the corpus's eighty-two compounds
+    *every* target is refused that way -- MK-801, DOI, MDMA, pentobarbital,
+    THC, venlafaxine, modafinil among them -- so the organism is pharmacolog-
+    ically inert to them and every pool, rate and behaviour stays exactly at
+    baseline.
+
+    Declining to invent an affinity is right.  Reporting the resulting
+    stillness as a *prediction of no effect* is not: it is the model being
+    scored on an answer it never gave, and across 138 corpus rows it was
+    collecting either credit or blame for one.  So the refusal is passed
+    downstream, where it belongs, and the row is out of scope with the reason.
+
+    Pharmacokinetic endpoints are unaffected and stay scored, because they are
+    derived from the structure rather than from what it binds.
+    """
+    if obs.domain not in PHARMACODYNAMIC_DOMAINS:
+        return
+    inter = getattr(treated, "interactions", None)
+    if inter is None:
+        return
+    if len(inter) == 0:
+        raise OutOfScope(
+            "the affinity model declined every target for this structure, so "
+            "the organism is pharmacologically inert to it and nothing "
+            "downstream can respond. That is an applicability-domain refusal, "
+            "not a prediction that the compound has no effect: supply a "
+            "measured affinity, or add the target, to make this row scoreable")
+
+
 def _score_one(obs: InVivoObs, treated, vehicle) -> Score:
     base = dict(compound=obs.compound, endpoint=obs.endpoint,
                 dose_mg_kg=obs.dose_mg_kg, route=obs.route, region=obs.region,
                 observed=obs.value, basis=obs.basis,
                 evidence=obs.evidence.value)
     try:
+        _require_a_pharmacology(obs, treated)
         reader = reader_for(obs)
         pred = reader(treated, vehicle, obs)
     except OutOfScope as exc:
@@ -778,7 +929,7 @@ def _score_one(obs: InVivoObs, treated, vehicle) -> Score:
                          reason="a non-positive fold change has no logarithm",
                          **base)
         l2 = math.log2(pred_fold) - math.log2(obs_fold)
-        agree = (pred_fold >= 1.0) == (obs_fold >= 1.0)
+        agree = _directions_agree(pred_fold, obs_fold)
         return Score(predicted=float(pred), status="scored", mode="magnitude",
                      error=float(abs(l2)), log2_fold_error=float(l2),
                      sign_agrees=agree, **base)

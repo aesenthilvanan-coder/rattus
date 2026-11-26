@@ -116,6 +116,16 @@ class InVivoObs:
     #: this model is trying to resolve.  Ratios and fold changes do not need
     #: it, because the factor cancels.
     binding_basis: str = ""
+    #: Which statistic over ``window_min`` the value is: the peak effect, the
+    #: mean across the window, or the value at its end.  Empty means unstated.
+    #:
+    #: It matters as much as the window itself.  A drug-challenge microdialysis
+    #: value reported as percent of baseline is conventionally the peak, and
+    #: for amphetamine in dorsal striatum this model's own trajectory peaks at
+    #: 8.1x twenty-two minutes after dosing and has fallen to 1.7x by the end
+    #: of a two-hour window -- so reading the wrong one is a fivefold error
+    #: before the model has been judged at all.
+    window_statistic: str = ""
 
     def __post_init__(self) -> None:
         if self.basis not in BASES:
@@ -137,6 +147,11 @@ class InVivoObs:
             raise ValueError(f"{self.compound}/{self.endpoint}: units are required")
         if self.dose_mg_kg < 0:
             raise ValueError(f"{self.compound}: negative dose")
+        if self.window_statistic not in ("", "peak", "mean", "endpoint"):
+            raise ValueError(
+                f"{self.compound}/{self.endpoint}: window_statistic "
+                f"{self.window_statistic!r} is not one of 'peak', 'mean', "
+                "'endpoint' or '' for unstated")
         if self.binding_basis not in ("", "total", "unbound"):
             raise ValueError(
                 f"{self.compound}/{self.endpoint}: binding_basis "

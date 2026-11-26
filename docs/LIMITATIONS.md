@@ -89,6 +89,32 @@ missing rather than a coefficient that is wrong.
   cannot overrule one it has. Phenylephrine is recognised as a partial
   substrate, which is correct for the carrier and overstates how much of that
   drug's action is indirect.
+- **The organism is pharmacologically inert to twenty of the corpus's
+  eighty-two compounds, and now says so.** The affinity model refuses a target
+  whose nearest annotated ligand falls below its similarity floor, reporting it
+  as not assessable rather than predicting it. For twenty compounds *every*
+  target is refused that way, so nothing binds, nothing downstream moves, and
+  every pool, firing rate and behaviour stays exactly at baseline. The list is
+  not marginal: MK-801 (23 corpus rows), DOI (21), MDMA (21), pentobarbital
+  (10), THC (9), venlafaxine (8), modafinil (7), fenfluramine, tramadol,
+  valproate, ibuprofen, paracetamol, indomethacin, gabapentin, pregabalin,
+  WAY-100635, U-50488, dofetilide, harmaline, and lithium, which has no
+  structure at all. Together they account for **138 of 1,159 corpus rows**.
+
+  Declining to invent an affinity is the right behaviour and is not what is
+  wrong here. What was wrong is that the resulting stillness was being
+  *scored*, as though the model had predicted that MDMA does not raise
+  accumbens dopamine and that MK-801 does nothing. A refusal upstream now
+  travels downstream: a pharmacodynamic row for such a compound is out of
+  scope with that reason. Pharmacokinetic rows still score, because a free
+  fraction or a clearance follows from the structure whether or not it binds
+  anything -- valproate's `pk.fu_plasma` remains a fair test, and a failing
+  one.
+
+  The work this names is adding targets, not loosening the gate: NMDA for
+  MK-801 and ketamine's channel block, cannabinoid CB1 for THC, cyclooxygenase
+  for the three anti-inflammatories, and measured affinities for the
+  monoamine-releasing phenethylamines the gate currently cannot place.
 - **The hand-entered Cmax rows cannot score the plasma model, and are no
   longer asked to.** `pk.cmax_plasma` rows are absolute concentrations in uM,
   and their binding basis -- total or unbound -- was never recorded. Taking each
@@ -105,24 +131,39 @@ missing rather than a coefficient that is wrong.
   simulations. Switching the reader to unbound instead would score better and
   would be fitting the meaning of the data to the model; the basis has to come
   from a source, which is what `rattus ingest` is for.
-- **A releaser's fold change is amplified by a small basal concentration.**
-  Reverse transport is modelled as a fraction of the carrier's own maximal
-  rate, which is right -- an absolute efflux rate makes the same releaser
-  deliver the same flux into a dense striatal terminal field and a sparse
-  cortical one -- but it means the *fold change* a pool shows goes as
-  `(Km + basal)/basal`. Any error in a small resting concentration is
-  magnified by that ratio, and the cortical dopamine pool is the smallest in
-  the model at 0.8 nM. Amphetamine at 2 mg/kg therefore comes out at 37-fold
-  in cortical dopamine where the measured rise is single-digit, and 17-fold in
-  cortical noradrenaline. The *direction* is a real consequence of the wiring
-  and survives: cortical dopamine is cleared by the noradrenaline transporter,
-  which amphetamine binds about three-fold more tightly than the dopamine
-  transporter, so the cortical rise should exceed the striatal one. The
-  magnitude is not usable. It is left in rather than corrected by lowering
-  `releaser_efflux_fraction`, which would be tuning a gain against the
-  endpoint it is then scored on, and would also break the striatal response in
-  the other direction. What is needed is a translocation cycle in which efflux
-  saturates, not a smaller coefficient.
+- **A releaser's regional scaling is now right, and its cortical magnitude is
+  still threefold high.** Reverse transport is scaled by the terminal's resting
+  turnover rather than by its carrier's maximal capacity, because the fold
+  change the latter produces goes as `Km/basal` -- 20 in dorsal striatum and
+  250 in cortex, so it predicted a cortical response twelve times the striatal
+  one. The corpus measures them as comparable: at 2 mg/kg intraperitoneally,
+  11.5-fold in dorsal striatum, 13.5-fold in accumbens, 8.8-fold in cortex and
+  9.4-fold for cortical noradrenaline, across resting concentrations that
+  differ twelvefold. Scaling by turnover reproduces that invariance
+  analytically -- the fold change becomes `1 + gain x occupancy`, with no
+  regional term at all -- and the gain is anchored on in vitro superfusion,
+  where amphetamine evokes of order ten to forty times basal dopamine efflux
+  from striatal preparations. No in vivo dialysis row was used to choose it.
+
+  Peak fold change at 2 mg/kg, before and after, against the corpus:
+
+  | pool | carrier-scaled | turnover-scaled | measured |
+  |---|---|---|---|
+  | dopamine, dorsal striatum | 8.1x | 12.9x | 11.5x |
+  | dopamine, accumbens | 9.4x | 12.4x | 13.5x |
+  | dopamine, cortex | 163.8x | 26.1x | 8.8x |
+  | noradrenaline, cortex | 81.7x | 31.2x | 9.4x |
+
+  The striatal and accumbens responses are now within a tenth. Cortex remains
+  three times high and cortical noradrenaline three and a third, which is a
+  real residual rather than a rounding: the model still gives the cortex a
+  larger fold change than the striatum where the measurement gives it a
+  smaller one, because amphetamine binds the noradrenaline transporter that
+  clears cortical dopamine about threefold more tightly than it binds the
+  dopamine transporter, and nothing offsets that. What is still missing is the
+  cytosolic store itself -- reverse transport drawing on a finite pool that
+  depletes, which would cap a sparse terminal field sooner than a dense one.
+  The gain is not the thing to adjust.
 - **Intrinsic clearance has no structural dependence, so the exposure scale
   does not discriminate between compounds.** Four exact rat clearance
   measurements plus five censored lower bounds cannot support a

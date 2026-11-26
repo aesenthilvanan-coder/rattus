@@ -440,19 +440,43 @@ class NeuralEngine(BaseEngine):
                     1.0, "x", Evidence.ASSUMED,
                     "global multiplier on autoreceptor release suppression",
                     cv=0.3, lower=0.0, upper=3.0),
-                "releaser_efflux_fraction": Param(
-                    0.60, "fraction of transporter capacity", Evidence.ASSUMED,
-                    "carrier-mediated efflux at full transporter occupancy by a "
-                    "substrate releaser, as a fraction of that transporter's "
-                    "own maximal transport rate",
-                    cv=0.6, lower=0.0, upper=3.0,
-                    note="Reverse transport runs through the same carrier as "
-                         "uptake, so its capacity is the carrier's capacity. "
-                         "Expressing it as an absolute rate instead makes the "
-                         "same releaser deliver the same micromolar flux into "
-                         "a dense striatal terminal field and into the sparse "
-                         "cortical one, and the cortical pool then rises by "
-                         "two orders of magnitude for no biological reason."),
+                "releaser_turnover_gain": Param(
+                    20.0, "x baseline release flux", Evidence.NOMINAL,
+                    "how many times its own resting output a terminal is "
+                    "driven to release at full occupancy of its carrier by a "
+                    "substrate releaser",
+                    cv=0.5, lower=1.0, upper=80.0,
+                    note="Reverse transport is scaled by the terminal's "
+                         "resting turnover, not by its carrier's maximal "
+                         "capacity.  An absolute rate was the first thing "
+                         "tried and is clearly wrong: it makes the same "
+                         "releaser deliver the same micromolar flux into a "
+                         "dense striatal terminal field and into the sparse "
+                         "cortical one.  Scaling by carrier capacity fixed "
+                         "that and was still wrong, because the resulting "
+                         "fold change goes as Km/basal, which is 20 in dorsal "
+                         "striatum and 250 in cortex -- so it predicts a "
+                         "cortical response twelve times the striatal one.  "
+                         "The corpus measures them as comparable: at 2 mg/kg "
+                         "intraperitoneal amphetamine, 11.5-fold in dorsal "
+                         "striatum, 13.5-fold in accumbens and 8.8-fold in "
+                         "cortex, across resting concentrations that differ "
+                         "twelvefold.  Scaling by resting turnover reproduces "
+                         "that invariance analytically: the fold change "
+                         "becomes 1 + gain x occupancy, with no dependence on "
+                         "the region at all.  The mechanism behind it is that "
+                         "the exported transmitter comes from the cytosolic "
+                         "store, whose resupply is the terminal's turnover; "
+                         "the carrier's Vmax is a clearance capacity sized to "
+                         "clear quantal transients and sits orders above the "
+                         "mean turnover, so it is the wrong scale.  The gain "
+                         "is anchored on in vitro superfusion, where "
+                         "amphetamine evokes of order ten to forty times "
+                         "basal dopamine efflux from striatal preparations at "
+                         "saturating concentrations.  That is a different "
+                         "preparation from the in vivo dialysis rows this "
+                         "model is scored on, and no dialysis row was used to "
+                         "choose it."),
                 "enzyme_clearance_share": Param(
                     0.45, "fraction", Evidence.ASSUMED,
                     "share of a pool's clearance that its enzymes carry, and "
@@ -724,7 +748,12 @@ class NeuralEngine(BaseEngine):
             uptake_basal = (vmax * p.basal_uM / (km + p.basal_uM)
                             + kdiff * p.basal_uM)
             leak = p.leak_fraction * uptake_basal
-            efflux = th["releaser_efflux_fraction"] * rel_drive * vmax
+            # Scaled by resting turnover (`uptake_basal`, which at steady
+            # state *is* the resting release flux), not by carrier capacity.
+            # `uptake_basal` is built from the uninhibited vmax and km, so a
+            # releaser that also blocks its carrier -- which amphetamine does
+            # -- does not have its own efflux scaled down by that blockade.
+            efflux = th["releaser_turnover_gain"] * rel_drive * uptake_basal
 
             # inflammation suppresses monoamine release without touching
             # clearance, which is a different signature from any drug action
