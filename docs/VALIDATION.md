@@ -1438,37 +1438,62 @@ error described above: 4.22x too much exposure meeting 0.23x affinity gives
 And nothing had ever compared a simulated Cmax against the corpus's Cmax
 rows. The rows existed; the comparison did not.
 
-### The mechanism, as a hypothesis to test rather than a conclusion
+### The mechanism, measured -- and it is not the one it looked like
 
-`derive_disposition` partitions by Poulin-Theil with an added
-acidic-phospholipid term for bases, which is the right family of model. But
-the implemented form is
+The shipped partitioning is Poulin-Theil with an acidic-phospholipid term for
+bases:
 
-    kp_t = PT_ratio * fu_plasma * kp_scale
+    kp_t = PT_ratio * fu_plasma * kp_scale * (1 + ap * fi * 10 ** (e * logp))
     fu_tissue = fu_plasma / kp_t
 
-so predicted tissue partitioning is **proportional to the plasma unbound
-fraction**: the more highly protein-bound a drug, the less tissue distribution
-it is predicted to have. For a lipophilic base that is backwards, because high
-plasma protein binding and high tissue binding are both consequences of the
-same lipophilicity. Haloperidol's `fu` of 0.08 scales its `Kp` down more than
-twelvefold on this term alone, and the two fitted coefficients
-(`kp_ap_coeff` 0.50, `kp_ap_logp_exp` 0.30) then have to absorb the
-discrepancy across every compound at once.
+That `fu_plasma` factor makes predicted tissue partitioning *proportional* to
+the plasma unbound fraction, so a more highly protein-bound drug is predicted
+to distribute less into tissue -- which for a lipophilic base looks backwards,
+since high plasma binding and high tissue binding are both consequences of the
+same lipophilicity. It was the obvious suspect.
 
-The standard form -- Rodgers and Rowland, which predicts `Kp` from tissue
-composition and the drug's ionisation with acidic phospholipid binding for
-moderate-to-strong bases, and derives `fu_tissue` from the same equations
-rather than from `fu_plasma / Kp` -- is the obvious candidate. It is not
-implemented here because this is a first-order change to the disposition
-model, it must be fitted and cross-validated leave-one-compound-out against
-the measured `Kp`, `Cmax` and clearance rows together, and a whole-corpus pass
-was running.
+**It is not the problem.** Letting the exponent float, `fu ** alpha`, and
+refitting the global scale at each value, scored against the volume implied by
+the fifteen measured Cmax rows and the nine measured brain rows:
 
-**This is the top accuracy item.** It is almost certainly worth more than
-every scoring fix made this session combined, and it has to be done before the
-affinity panel is touched, because the two currently cancel at D2 and
-correcting either alone will make that series worse.
+| alpha | refitted scale | volume RMSE | brain RMSE |
+|---|---|---|---|
+| 1.00 (ships) | 10.40 | 0.433 | 0.634 |
+| 0.75 | 6.62 | 0.414 | 0.600 |
+| 0.50 | 4.75 | **0.401** | 0.630 |
+| 0.25 | 3.39 | 0.423 | 0.680 |
+| 0.00 | 2.49 | 0.471 | 0.716 |
+
+The optimum is near `alpha = 0.5`, and it buys almost nothing: 0.433 to 0.401
+log10 units. Removing the factor entirely is *worse*. The structural argument
+was reasonable and the data do not support it.
+
+**What dominates is the global scale, and the two targets disagree about it
+only mildly.** At the shipped `kp_scale` of 1.0, brain partitioning is 0.32x
+(so brain wants a scale near 3.1) and distribution volume is about elevenfold
+low (so volume wants a scale near 10.4). Both want it *larger*; they differ by
+a factor of about three, not by orders of magnitude. And the residual spread
+at the best scale is 0.40 log10 units -- about 2.5x -- so the functional form
+is carrying the compound-to-compound variation roughly correctly. The
+magnitude is simply five- to tenfold too small.
+
+A scale of about 5 would leave brain partitioning 1.6x high and volume 2x low,
+against 0.32x and 11x today. That is a one-coefficient change worth more than
+anything else identified in this session, and it is why the scale was never
+corrected: `fit_kp` only ever saw the brain rows, where a scale of 1.0 is only
+threefold wrong, and fitting even that did not survive leave-one-out on nine
+points.
+
+So Rodgers and Rowland remains the principled form -- it treats each tissue's
+ionisation and acidic phospholipid content separately, so brain and muscle need
+not move together, which is exactly the residual tension above -- but it is no
+longer the first thing to try. **Refitting `kp_scale` against the Cmax rows and
+the brain rows jointly is.**
+
+One discipline note: fitting `kp_scale` to `pk.cmax_plasma` makes Cmax a
+*training* target. Its agreement must then be reported as leave-one-compound-out
+error, never as a scorecard fit, exactly as `fu`, `Kp,uu` and clearance already
+are. The PD endpoints stay untouched either way.
 
 ### How an elevenfold error survived calibration
 
