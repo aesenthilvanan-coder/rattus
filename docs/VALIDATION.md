@@ -1359,3 +1359,102 @@ negligible at the aminergic targets the occupancy corpus measures. Striatal D2
 carries just 0.0101 of endogenous occupancy, which is lower than in vivo
 estimates for dopamine at D2; that is a separate question, and the correction
 above shows it changes the occupancy arithmetic by under a tenth either way.
+
+## The exposure bias is tissue distribution, and it is the largest defect found
+
+Chasing the unexplained part of the exposure term above reached a single root
+cause. Each step is measured against the corpus's own rows.
+
+**Plasma Cmax is over-predicted by 11.6x.** Simulated against the fifteen
+`pk.cmax_plasma` rows, at the dose and route each row states:
+
+| | predicted / measured |
+|---|---|
+| diazepam | 74x |
+| olanzapine | 66x |
+| haloperidol, clozapine | 25x |
+| risperidone | 19x |
+| cocaine, ketamine, morphine, fluoxetine, methylphenidate, amphetamine | 9-14x |
+| valproate | 5.5x |
+| **sulpiride** | **0.86x** |
+| **caffeine** | **0.76x** |
+
+Geometric mean 11.56x, spread 0.535 log10, and **13% within twofold**. The two
+compounds that are right are the two most hydrophilic, which also rules out a
+unit error: that would bias all fifteen equally.
+
+**Because distribution volume is far too small.** Dividing dose by measured
+Cmax gives implied volumes of 1.07 L/kg for caffeine and 9.8 for sulpiride
+against 63 for haloperidol and 69 for olanzapine. The model's own whole-body
+volume, summing `V_tissue * Kp` over the perfused compartments:
+
+| compound | model | literature rat Vss |
+|---|---|---|
+| caffeine | 0.53 L/kg | ~0.7-1 |
+| sulpiride | 0.48 L/kg | ~2-3 |
+| diazepam | 0.54 L/kg | ~1-2 |
+| olanzapine | 0.63 L/kg | ~10-15 |
+| clozapine | 1.84 L/kg | ~10-20 |
+| fluoxetine | 8.14 L/kg | ~20-45 |
+| haloperidol | 10.58 L/kg | ~20-60 |
+
+The lipophilic bases are ten- to twentyfold low and the hydrophilic compounds
+are right. The signature is in muscle, the largest perfused compartment in the
+rat at about a third of body mass: the model gives `Kp(muscle)` of 0.1 for
+diazepam, 0.2 for olanzapine and 0.4 for clozapine. A lipophilic base with a
+`Kp(muscle)` below one is not distributing into tissue at all.
+
+**Confirmed independently against measured tissue partitioning.** Predicted
+against the nine `pk.kp_brain_total` rows: geometric mean 0.75x, spread 0.426
+log10, **33% within twofold**, and the misses run one way for the lipophilic
+bases -- clozapine 0.12x, fluoxetine 0.30x, haloperidol 0.45x, cocaine 0.49x
+-- while amphetamine (0.95x), caffeine (0.90x) and ketamine (1.21x) are right.
+
+### Why this was invisible
+
+Three things hid it, and each is worth keeping in mind.
+
+`Kp,uu` is **unaffected and correct** (1.00x, 88% within twofold). It is a
+ratio of *unbound* brain to *unbound* plasma concentration, governed by
+permeability and efflux, and it does not constrain distribution volume at all.
+A disposition model can get brain penetration exactly right while being
+tenfold wrong about how much drug is in the animal.
+
+The occupancy error it causes is **masked at D2** by the compensating affinity
+error described above: 4.22x too much exposure meeting 0.23x affinity gives
+0.97x, so the corpus's reference series looked healthy.
+
+And nothing had ever compared a simulated Cmax against the corpus's Cmax
+rows. The rows existed; the comparison did not.
+
+### The mechanism, as a hypothesis to test rather than a conclusion
+
+`derive_disposition` partitions by Poulin-Theil with an added
+acidic-phospholipid term for bases, which is the right family of model. But
+the implemented form is
+
+    kp_t = PT_ratio * fu_plasma * kp_scale
+    fu_tissue = fu_plasma / kp_t
+
+so predicted tissue partitioning is **proportional to the plasma unbound
+fraction**: the more highly protein-bound a drug, the less tissue distribution
+it is predicted to have. For a lipophilic base that is backwards, because high
+plasma protein binding and high tissue binding are both consequences of the
+same lipophilicity. Haloperidol's `fu` of 0.08 scales its `Kp` down more than
+twelvefold on this term alone, and the two fitted coefficients
+(`kp_ap_coeff` 0.50, `kp_ap_logp_exp` 0.30) then have to absorb the
+discrepancy across every compound at once.
+
+The standard form -- Rodgers and Rowland, which predicts `Kp` from tissue
+composition and the drug's ionisation with acidic phospholipid binding for
+moderate-to-strong bases, and derives `fu_tissue` from the same equations
+rather than from `fu_plasma / Kp` -- is the obvious candidate. It is not
+implemented here because this is a first-order change to the disposition
+model, it must be fitted and cross-validated leave-one-compound-out against
+the measured `Kp`, `Cmax` and clearance rows together, and a whole-corpus pass
+was running.
+
+**This is the top accuracy item.** It is almost certainly worth more than
+every scoring fix made this session combined, and it has to be done before the
+affinity panel is touched, because the two currently cancel at D2 and
+correcting either alone will make that series worse.
