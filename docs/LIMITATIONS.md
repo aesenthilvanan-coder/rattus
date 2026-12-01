@@ -663,3 +663,40 @@ in the same direction.
    parameters before trusting the magnitude of anything.
 5. Treat a behavioural magnitude as a hypothesis and a behavioural direction as
    a prediction.
+
+## A failed checkpoint destroys the pass it was meant to protect
+
+The first complete whole-corpus pass died at simulation 420 of 442, after two
+and a half hours, with `OSError: [Errno 28] No space left on device` raised
+from `_write_cache`. The machine's disk had filled.
+
+The atomic write did its job: `twin_cache.json` still held its last good
+checkpoint, 400 runs, and the pass resumed from it and finished in twenty
+minutes. Nothing computed was lost. But the *scorecard* was lost, and the pass
+was 95% done.
+
+Two things are wrong, and neither is the disk.
+
+**A checkpoint failure is treated as fatal.** `note()` calls `_write_cache` on
+every twentieth run with no exception handling, so an unwritable cache aborts
+the run it exists to protect. A checkpoint is an optimisation: failing to write
+one should be reported and the pass should carry on, because the alternative is
+exactly what happened -- losing the result to protect the cache of it. The
+guard belongs around the write, with the failure surfaced in the report rather
+than swallowed, so a pass that could not checkpoint is not silently believed to
+have been resumable.
+
+**The write needs as much free space as the cache is large.** Writing to
+`<name>.partial` and renaming means the old and new copies coexist, so a
+121 MB cache needs 121 MB free to check in. That is the correct way to get
+atomicity and it should not change, but it doubles the requirement at the worst
+moment, and the cache grows with every run. At 442 integrated runs the file
+reached 121 MB of JSON at `indent=0`. Compressing it, or writing new runs
+incrementally rather than rewriting the whole file at each checkpoint, would
+remove the problem; either changes the cache format, which invalidates the
+fingerprint and discards every cached run, so it must be done when no pass is
+pending.
+
+Neither is fixed here, for that reason: the fingerprint hashes every `.py` in
+the package, so editing `twin.py` to fix this would have thrown away the 400
+runs the fix exists to protect.
