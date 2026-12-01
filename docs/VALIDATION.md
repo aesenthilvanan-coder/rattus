@@ -1405,10 +1405,21 @@ diazepam, 0.2 for olanzapine and 0.4 for clozapine. A lipophilic base with a
 `Kp(muscle)` below one is not distributing into tissue at all.
 
 **Confirmed independently against measured tissue partitioning.** Predicted
-against the nine `pk.kp_brain_total` rows: geometric mean 0.75x, spread 0.426
-log10, **33% within twofold**, and the misses run one way for the lipophilic
-bases -- clozapine 0.12x, fluoxetine 0.30x, haloperidol 0.45x, cocaine 0.49x
--- while amphetamine (0.95x), caffeine (0.90x) and ketamine (1.21x) are right.
+against the nine `pk.kp_brain_total` rows: geometric mean **0.32x**, spread
+0.354 log10, **33% within twofold** -- a threefold under-prediction of brain
+partitioning on its own, in the same direction as the volume error.
+
+The quantity compared here matters, and getting it wrong understates the miss.
+Total brain-to-plasma is the neutral partitioning **times `Kp,uu`**, which is
+how `calibrate.fit_kp` forms it; comparing `disp.kp["brain"]` alone gives a
+flattering 0.75x because `Kp,uu` is below one for almost every compound.
+Clozapine is 0.08x, sulpiride 0.13x, haloperidol 0.20x, fluoxetine 0.27x,
+while ketamine (1.07x) and morphine (0.90x) are right.
+
+And the calibration saw this bias and declined to remove it: fitting a global
+scale moved held-out error the wrong way (LOO 0.537 against the retained
+prior), so a threefold systematic under-prediction was left in place because
+nine observations could not justify correcting it.
 
 ### Why this was invisible
 

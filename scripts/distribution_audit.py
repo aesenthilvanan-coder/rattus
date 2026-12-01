@@ -85,8 +85,11 @@ def main() -> int:
         ("pk.kp_uu_brain", "Kp,uu brain      ", lambda d: d.kp_uu_brain),
         ("pk.fu_plasma", "fu plasma        ",
          lambda d: d.fu_plasma),
+        # total brain:plasma is the neutral partitioning TIMES Kp,uu -- which
+        # is how `calibrate.fit_kp` forms it, and comparing `kp["brain"]`
+        # alone understates the miss by the Kp,uu factor
         ("pk.kp_brain_total", "Kp brain total   ",
-         lambda d: d.kp.get("brain")),
+         lambda d: (d.kp.get("brain") or 0.0) * d.kp_uu_brain),
         ("pk.clearance", "clearance        ",
          lambda d: d.systemic_clearance_ml_min_kg()),
     ]:
