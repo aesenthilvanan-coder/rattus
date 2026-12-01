@@ -177,11 +177,26 @@ missing rather than a coefficient that is wrong.
   The geometric-mean fold error over the four falls from 1.86x to 1.37x, and
   the time to peak moves to twenty-one minutes against a measured twenty to
   thirty with nothing fitted to it. The regional ordering is still wrong:
-  cortical dopamine comes out above striatal, 8.68-fold against 6.81, where
+  cortical dopamine comes out above striatal, 8.75-fold against 6.85, where
   the corpus has 8.8 against 11.5. The cortex-to-striatum ratio has gone from
-  2.02 to 1.27 against a measured 0.77, so the error is down by about a factor
-  of two-thirds and has not changed sign. What remains is a 2.4-fold spread in
-  the gain the four pools separately imply --
+  2.02 to 1.28 against a measured 0.77, so the error is down by about two
+  thirds and has not changed sign.
+
+  **That ordering error is not a separate defect.** Replacing the one global
+  gain with the value each pool implies reproduces all four measurements, so
+  the whole of the ordering error is the spread in those implied gains. Five
+  physical quantities were tested as a regional scaling and three are worse
+  than no regional term at all; the one that improves on it is a square root
+  of a ratio whose first power over-predicts, which is a fitted exponent
+  rather than a mechanism. The saturating translocation cycle that would do it
+  honestly does not survive its own arithmetic, because cytosolic
+  concentration is content per unit terminal volume and a sparse field has
+  proportionally less of both. `docs/VALIDATION.md` has the table. What would
+  settle it is a releaser dose-response within one region, which separates a
+  gain from a saturation, and the corpus has one dose per region.
+
+  What remains, then, is a 2.4-fold spread in the gain the four pools
+  separately imply --
   4.87 and 5.92 in the two dense fields, 2.72 and 2.43 in the two sparse ones
   -- so a single fitted gain of 3.7 leaves the dense fields about twice too
   low. That is a residual with a stated size, not a cancellation.
@@ -439,6 +454,37 @@ The untreated animal is run once per resolution-and-duration and handed to
 each treated run, because a process per simulation cannot share an in-process
 cache and recomputing an identical trajectory per dose would double the cost
 of a sweep.
+
+## Five readers were reading the wrong instant
+
+Every corpus row states the interval it was measured over, and a simulation
+serving it runs twenty minutes past that interval so the exposure rows sharing
+the same run get their elimination phase. Five readers ignored the interval
+and read the organism at the end of the run instead -- dialysis, occupancy,
+physiology, endocrine, and the ethogram -- and locomotion was comparing an
+eighty-minute distance with a sixty-minute measurement. All six are fixed and
+VALIDATION.md records what each was worth; the occupancy one was the largest,
+at 0.137 mean absolute occupancy error against 0.078.
+
+The ethogram readers -- rearing, head twitch, wet-dog shake, yawn, grooming,
+freezing, social interaction, stereotypy, tremor -- were the last of them,
+and the hardest, because those quantities are accumulated in the discrete
+state rather than in the integrated vector and there was no trajectory to
+difference. They are scored from the behavioural process's own bout sequence
+now, which answers an interval exactly rather than approximately: the time in
+a state is the overlap of the interval with that state's bouts, and the
+entries are the transitions into it that fall inside it. That mattered most
+here of anywhere, because the behaviour windows are the narrowest in the
+corpus -- `(20, 25)` and `(30, 35)` minutes appear 29 times between them --
+so the run was often ten times the interval being scored.
+
+What remains: the arena, gait, cognition and catalepsy readers take whole-run
+or end-of-run figures. The arena occupancy and the gait report are
+summaries the engines only produce once, and the cognitive tasks are scored
+as task outcomes rather than as time series, so for those the window is not a
+statistic that can be taken -- it would need the engine to run the task in
+the window. They are listed here rather than quietly read as if the interval
+had been honoured.
 
 ## How to use the output responsibly
 

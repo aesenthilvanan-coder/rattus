@@ -600,6 +600,25 @@ class BehaviourEngine(BaseEngine):
                          "duration_s": round(t1 - t0, 1)})
         return rows[-limit:]
 
+    def bout_series(self, end_s: float) -> tuple[list[float], list[str], float]:
+        """The whole transition sequence, for scoring a stated interval.
+
+        An ethogram observation is scored over the interval the row states --
+        `(20, 25)` and `(30, 35)` minutes appear in this corpus -- while the
+        run goes twenty minutes past the latest window it serves, so a
+        whole-run fraction or count answers a different question from the one
+        the row asked, and the dilution is always towards no effect.
+
+        The bout sequence answers any interval exactly rather than
+        approximately: the time in a state between two instants is the
+        overlap of that interval with the bouts of that state, and the entries
+        are the transitions into it that fall inside it.  Returned as parallel
+        lists because this travels as JSON through the run cache.
+        """
+        times = [float(t) for t, _ in self.bouts]
+        states = [str(k) for _, k in self.bouts]
+        return times, states, float(end_s)
+
     def ethogram_summary(self, state: OrganismState) -> list[dict]:
         times = state.named("beh.time_in_state")
         total = sum(times.values()) or 1.0

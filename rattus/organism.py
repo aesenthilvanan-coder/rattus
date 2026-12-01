@@ -23,6 +23,7 @@ from typing import Any, Literal
 import numpy as np
 
 from .chem import stable_hash32, Compound
+from .core.engine import table_over_history
 from .core.orchestrator import Invariant, Orchestrator, RunReport
 from .core.provenance import CausalTrace, Confidence, Evidence
 from .core.state import OrganismState
@@ -494,6 +495,33 @@ class VirtualRat:
                     "and any cumulative endpoint are truncated")
 
         occ = h["receptor"].occupancy_table(st, ctx) if h["receptor"] else []
+        if h["receptor"] is not None and cmp is not None:
+            # Occupancy over time, so that an observation made at a stated
+            # interval after dosing is read over that interval rather than at
+            # whatever time the run happens to end at.
+            to, oo = h["receptor"].drug_occupancy_trajectory(st)
+            # A compound's panel runs to hundreds of populations and it is
+            # negligibly bound at most of them; a series that never leaves the
+            # fourth decimal place is not a prediction anyone reads, and
+            # keeping them all put thirty megabytes of zeros into a
+            # ninety-seven-run scorecard cache.  A site left out is read as
+            # zero occupancy by the reader, which is what it is.
+            keep = {k: v for k, v in oo.items() if float(v.max()) >= 1e-3}
+            if keep:
+                # Thinned in time as well.  The reader takes a statistic over
+                # a window tens of minutes wide and these curves are smooth,
+                # so every twentieth of a second of solver output is storage,
+                # not information: a hundred and twenty points spans the run
+                # at worst a minute apart and moves a window mean by less than
+                # a part in a thousand, while clozapine's hundred and
+                # seventy-three occupied sites at the full rate are half a
+                # megabyte in every cached run.
+                sel = (np.linspace(0, len(to) - 1, 120).round().astype(int)
+                       if len(to) > 120 else np.arange(len(to)))
+                sel = np.unique(sel)
+                ts["occupancy_time_h"] = (to[sel] / 3600.0).round(5).tolist()
+                for key, series in keep.items():
+                    ts[f"occupancy_{key}"] = series[sel].round(4).tolist()
         cells = h["cellular"].table(st, ctx) if h["cellular"] else []
         genes = h["genome"].table(st) if h["genome"] else []
         neural = h["neural"].table(st) if h["neural"] else []
@@ -516,6 +544,45 @@ class VirtualRat:
             td, dd = st.trajectory("neural.transmitter")
             for k, pl in enumerate(h["neural"].pools):
                 ts[f"transmitter_{pl.name}_uM"] = dd[:, k].round(7).tolist()
+
+        # The cardiorespiratory, thermal and endocrine tables over the run,
+        # for the same reason the transmitter pools and the occupancies are
+        # recorded: every corpus row states the window it was measured over,
+        # and these engines' readers used to take the final state.
+        for handle, prefix in (("systemic", "sys"), ("endocrine", "endo")):
+            eng = h[handle]
+            if eng is None:
+                continue
+            te, tab = table_over_history(eng, st, ctx)
+            if not tab:
+                continue
+            ts[f"{prefix}_time_h"] = (te / 3600.0).round(5).tolist()
+            for k, series in tab.items():
+                ts[f"{prefix}_{k}"] = series.round(5).tolist()
+
+        if h["behaviour"] is not None and h["behaviour"].record_bouts:
+            # The ethogram's transition sequence, so a behaviour row can be
+            # scored over the interval it states rather than over the whole
+            # run.  Thousands of transitions are a hundred kilobytes of JSON,
+            # which is less than one of the occupancy tables.
+            bt, bs, bend = h["behaviour"].bout_series(
+                report.aborted_at if report.aborted_at is not None
+                else config.duration_s)
+            ts["bout_time_s"] = [round(x, 3) for x in bt]
+            ts["bout_state"] = bs
+            ts["bout_end_s"] = bend
+
+        if h["biomechanics"] is not None:
+            # Cumulative distance over the run.  An open-field row states the
+            # interval it was scored over -- (0, 60) minutes for 184 of this
+            # corpus's 191 locomotion rows -- while the run goes twenty
+            # minutes further, so a reader taking the final total compares an
+            # eighty-minute distance with a sixty-minute measurement.  Both
+            # animals are diluted the same way, which pulls the *ratio*
+            # towards one and so understates every transient stimulant.
+            td, dist = st.trajectory("body.distance")
+            ts["body_time_h"] = (td / 3600.0).round(5).tolist()
+            ts["body_distance_cm"] = dist[:, 0].round(2).tolist()
 
         if h["nociception"] is not None:
             tn, dn = st.trajectory("noci.drive")

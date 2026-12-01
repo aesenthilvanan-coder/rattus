@@ -284,6 +284,456 @@ maximum would have scored as no effect, and a window the simulation does not
 reach is refused rather than answered from whatever the run happened to end
 on. All three are asserted in the suite.
 
+### The same defect was still sitting in the occupancy reader
+
+Finding it in one reader was not finding it. `read_occupancy` took the
+occupancy table out of the organism's *final state* for another fortnight
+after the dialysis reader was fixed, and every occupancy row in this corpus is
+measured over a stated window of thirty to ninety minutes after dosing, while
+the simulation that serves those rows deliberately runs twenty minutes past
+the window so that the exposure rows sharing the same run get their
+elimination phase. So the table was read at a time no measurement was ever
+made at, on the far side of the drug's decline.
+
+How far: unbound brain concentration averaged over the stated window, against
+the value at the end of the run, is 2.70x for haloperidol 0.5 mg/kg sc, 1.84x
+for cocaine 10 mg/kg ip, 2.22x for morphine 5 mg/kg sc and 3.69x for
+amphetamine 2 mg/kg ip. Occupancy is a saturating function of concentration,
+so the bias is downwards on every row that is not already saturated -- again
+in the direction that makes the model look worse than it is, which is again
+why it survived.
+
+The occupancy of each site the compound reaches is now recorded over the run
+and the reader takes a statistic over the row's window. The statistic is the
+*mean*, not the peak: an occupancy figure is not a peak effect but what a
+receptor's occupancy was when the tissue was taken or the scan acquired, and
+the sixty-minute window on these rows is the interval across which the
+literature samples rather than a profile any one study measured. The peak
+would be the most favourable sampling time, which no study reports.
+
+Over haloperidol's and cocaine's fourteen rows -- a forty-fold dose range at
+D2, D1, 5HT2A and DAT -- mean absolute error in occupancy fraction:
+
+| reading | MAE |
+|---|---|
+| over the window, mean (now) | **0.078** |
+| at the end of the run (before) | 0.137 |
+| over the window, peak | 0.157 |
+
+Nothing was fitted to produce that. The series is reconstructed from the
+recorded state vectors by the receptor engine's own competitive equilibrium,
+and the last point of the trajectory is asserted to agree with the final-state
+table, so the two routes to the same quantity cannot drift apart.
+
+The generalisable lesson is the one that cost the most time here: **when a
+reader is found reading the wrong instant, audit every other reader for it
+before doing anything else.** There were two, written months apart by the same
+hand, and the second was not looked at when the first was fixed.
+
+### A third and a fourth, and then one shared place for the next one
+
+`read_physiology` and `read_endocrine` were taking the systemic and endocrine
+tables out of the final state too. The error there is smaller, and the reason
+is itself informative: the cardiorespiratory, thermal and endocrine variables
+are slow integrators with time constants of tens of minutes, so their
+responses plateau instead of tracking the plasma curve. For haloperidol 0.5
+mg/kg sc at a (30, 90) minute window the prolactin rise is 13.99-fold at the
+end of the run against 13.55-fold as the window mean, and the temperature
+change is -0.385 C against -0.399 C -- a few per cent, not a factor.
+
+For a short-acting compound it is not a few per cent. Amphetamine 2 mg/kg ip
+against this corpus's (0, 120) minute window:
+
+| | end of run | window mean | window extremum |
+|---|---|---|---|
+| heart rate, bpm | -3.3 | -5.8 | -8.8 |
+| mean arterial pressure, mmHg | +1.7 | +3.1 | +4.6 |
+| core temperature, C | +0.36 | +0.43 | +0.52 |
+
+The physiological readers now take the extremum on the effect's own side of
+the vehicle, because the maximal change is what this literature reports, and
+the endocrine reader takes the mean, because a hormone row is a concentration
+in a sample taken somewhere inside the stated interval. Both defer to a row
+that states its own `window_statistic`.
+
+The part that matters more than the three fixes is that the fourth is now
+harder to write than the correct version: `core.engine.table_over_history`
+evaluates any engine's reported table at every recorded state, so a reader
+that needs a window gets one from a shared place rather than from a fourth
+hand-rolled trajectory. A run that carries no trajectory -- a cache entry
+written before they existed -- still scores off the final state, and the
+suite asserts that it does, so a stale cache degrades to the old number
+rather than vanishing from the scorecard.
+
+### A fifth, which was not a statistic at all but an interval
+
+`read_locomotion` took each animal's whole-run distance total. An open-field
+row states the interval it was scored over -- `(0, 60)` minutes for 184 of the
+191 locomotion rows -- and the run goes twenty minutes past it, so the
+comparison was an eighty-minute distance against a sixty-minute measurement.
+
+That one does not cancel in the ratio, which is the trap: both animals walk
+for the extra twenty minutes, so it looks like a common factor. It is not,
+because those twenty minutes are the part of the run where a stimulant's
+effect has decayed while the vehicle animal is still walking. A drug that
+trebles distance in the scored hour and does nothing in the twenty minutes
+after it scores as twofold. Every transient effect was pulled towards unity,
+and locomotion is this corpus's largest domain.
+
+`body.distance` is cumulative, so the distance inside an interval is the
+difference of the curve at its ends. That is exact rather than a statistic
+over a window, and it is the one reader of the four that needed no convention
+chosen for it.
+
+### The ethogram, from the bout sequence rather than from a trajectory
+
+The ethogram readers were the last and the worst affected. A behaviour row's
+window is the narrowest in the corpus -- `(20, 25)` and `(30, 35)` minutes
+appear 29 times between them -- so a run serving one is often ten times the
+interval being scored, and head twitch, wet-dog shake, yawn and rearing are
+*counts*, which dilute linearly in run length.
+
+Their quantities are accumulated in the discrete state, so there was no
+trajectory to difference, which is why they were left until last. The
+behavioural process already keeps its own transition sequence, though, and
+that answers an interval exactly rather than as a statistic: the time in a
+state between two instants is the overlap of the interval with that state's
+bouts, and the entries are the transitions into it that fall inside it. An
+integrated run carries about 370 transitions over 24 minutes, which is 91 KB
+of compressed run -- less than one occupancy table.
+
+Five readers now honour the window, one is exact rather than windowed, and
+what is left is listed in LIMITATIONS: the arena, gait, cognition and
+catalepsy readers, whose engines produce a summary once rather than a series.
+
+## The first occupancy scorecard, and how much of its error is the model's
+
+With the reader fixed, the occupancy domain could be scored at all. All 115
+rows score, none is out of scope, and the run is cheap because occupancy needs
+only the molecular resolution: 97 simulations in three wall minutes.
+
+| | |
+|---|---|
+| observations scored | 115 / 115 |
+| median absolute error, occupancy fraction | **0.176** |
+| mean absolute error | 0.194 |
+| within 0.10 | 30% |
+| median Spearman within a dose series | **1.00** |
+| series with rho >= 0.5 | 100% |
+
+The one figure this domain used to report was a sign agreement of 76%, and it
+was not a sign of anything: it recorded whether the prediction and the
+measurement both put more than half the receptors under the drug, and it was
+pooled into a headline line called "direction agreement". It has been
+removed. An absolute occupancy has no direction of effect, and the error
+above is the quantity that was missing.
+
+The dose ordering is perfect in every series, over ranges as wide as forty
+fold. The shape of the dose-occupancy curve is therefore right and the error
+is in where it sits on the dose axis, which is a statement about exposure and
+affinity rather than about the receptor model.
+
+### How much of that 0.176 could any model remove?
+
+`scripts/occupancy_floor.py` answers this without fitting anything into the
+model. Rows that share a compound, a dose and a route differ only in the
+target, so on the competitive model they all read one free concentration.
+Estimating that concentration per group and throwing it away leaves the error
+that no exposure model can remove -- affinity error, or disagreement between
+the studies the rows came from.
+
+Over the 31 rows that have a partner at their own dose, the best achievable
+mean absolute error is **0.112**, and only 45% of them can be brought inside
+0.10 even then. The twin's mean error on those same 31 rows is **0.189**, so
+the comparison is like for like: about four tenths of the error is reachable
+by the exposure chain and the rest is not reachable at all without better
+affinity measurements or less heterogeneous rows. (Across all 115 rows the
+twin's mean is 0.194, so the rows with partners are not an unusually hard
+subset.)
+
+The residuals at that best-fit concentration are not random, either:
+
+| target | rows | mean signed residual |
+|---|---|---|
+| NET | 2 | +0.183 |
+| H1 | 4 | +0.170 |
+| M1 | 2 | +0.163 |
+| DAT | 2 | -0.169 |
+| D2 | 10 | -0.114 |
+| 5HT2A | 7 | +0.045 |
+| D1 | 4 | -0.033 |
+
+Every D2 residual has the same sign across four antipsychotics, and so does
+every H1 and M1 one, in the opposite direction. A single free concentration
+cannot reproduce clozapine's measured D2, H1 and M1 occupancies at one dose
+whatever it is: the three rows imply concentrations of 37.7, 2.0 and -- from
+the 10 mg/kg M1 row -- 15.4 nM, a nineteenfold spread within one animal.
+Endogenous competition is not the explanation and was checked rather than
+assumed: at every one of these sites the model's endogenous occupancy is below
+0.013 and available-receptor fraction above 0.97, so the competitive
+denominator is doing nothing.
+
+That leaves the relative affinities and the rows themselves, and these rows
+are hand-entered consensus across heterogeneous assays, which is exactly the
+class of row the corpus marks `NOMINAL` for. **The honest conclusion is that
+the occupancy domain is now accurate to about twice its own data's internal
+consistency, and that closing the remaining half needs measurements, not
+mechanism.** Ingesting primary occupancy data is on the work list for that
+reason.
+
+### Where the exposure chain is right, and where it is not
+
+The same machinery gives a per-compound audit of the exposure chain that does
+not depend on any behavioural endpoint. Given a measured affinity and a
+measured occupancy, the row implies the free concentration the animal had;
+the model predicts one. The ratio, over the row's own window:
+
+| compound | target | model / implied |
+|---|---|---|
+| haloperidol | D2 (6 doses, 40-fold) | **1.0** |
+| haloperidol | D1 | 0.9 - 1.2 |
+| GBR-12909 | DAT | 0.8 - 1.2 |
+| aripiprazole | D2 | 0.8 - 1.5 |
+| amisulpride | D2 | 1.5 - 3.4 |
+| cocaine | DAT | 1.6 - 1.9 |
+| clozapine | D2 | 2.0 - 3.8 |
+| methylphenidate | DAT | 3.3 - 6.2 |
+| 8-OH-DPAT | 5HT1A | 2.9 - 3.9 |
+| chlorpromazine | D2 | 5.2 - 7.6 |
+| SCH-23390 | D1 | 6.2 - 7.3 |
+| atomoxetine | NET | 8.8 - 11 |
+| clozapine | M1 | 14 - 20 |
+| fluoxetine | SERT | 28 - 35 |
+| clozapine | H1 | 49 - 55 |
+| morphine | MOR | 81 |
+| citalopram | SERT | 94 - 185 |
+| amphetamine | DAT | 0.3 |
+| modafinil | DAT | 0.3 |
+| eticlopride | D2 | 0.2 - 0.3 |
+| fentanyl | MOR | 0.4 - 0.5 |
+
+Haloperidol's ratio is 1.0 at every one of six doses spanning forty fold,
+which is the strongest single piece of evidence in this document that the
+exposure chain is not systematically broken: dose to plasma to unbound brain
+to occupancy, with nothing fitted to occupancy, lands on the measurement.
+
+The compounds where it fails are informative rather than uniform, and the
+failures split:
+
+* **Within one compound, across targets.** Clozapine's ratio runs 2 at D2 and
+  50 at H1. One animal has one free concentration, so that spread is not
+  exposure at all; it is the relative-affinity inconsistency above.
+* **The SSRIs, by a factor of 30 to 180.** Citalopram's implied free brain
+  concentration at 1 mg/kg is 0.64 nM and the model says 60; fluoxetine's is
+  1.08 nM against the model's 29.9. Part of that is checkable against the
+  corpus's own disposition rows rather than against a judgement: fluoxetine's
+  measured unbound plasma fraction is 0.015 and the model predicts 0.05, and
+  its measured Kp,uu is 0.55 against a predicted 0.89. Those two alone are a
+  factor of five of the thirty, and they are *predictions of quantities the
+  corpus has measured* -- the structure-to-disposition regressions, whose
+  leave-one-out errors are 0.60 and 0.23 log units, being wrong in the same
+  direction at once.
+
+  What the remaining sixfold is cannot be settled from inside the model.
+  Citalopram has no measured clearance or fu row here at all, so its plasma
+  arm is unverified; active efflux at the barrier is documented for this
+  class and would sit in Kp,uu; and the corpus's own Kp,uu row for fluoxetine
+  (0.55) is itself in tension with its occupancy rows, which imply something
+  nearer 0.02. `scripts/exposure_audit.py` is written to settle the first part
+  of that -- it supplies the corpus's measured disposition values in place of
+  the predictions and reports what the occupancy error does -- and the tension
+  in the second part is a data question, not a modelling one.
+* **Morphine at MOR, by 81 fold.** This one is not a defect. The nociception
+  engine already carries a `functional_affinity_shift` of 100, fitted on tail
+  flick, on the argument that a displacement assay reports affinity for the
+  high-affinity G-protein-coupled state while a Gi agonist's functional
+  potency sits one to two orders above its Ki. The occupancy corpus recovers
+  the same factor from a completely different measurement, which is the first
+  independent support that assumption has had. It is also what would be
+  expected to be absent for an antagonist, and haloperidol's D2 ratio of 1.0
+  is exactly that control.
+
+None of these ratios has been used to change a parameter. They are recorded
+here as the measurement that the exposure work has to answer to.
+
+## Which lipophilicity scale plasma protein binding runs on
+
+The unbound plasma fraction is the largest of the four disposition errors and
+it multiplies into every exposure the organism computes, so the occupancy
+audit above put it first on the list. Two things were wrong with it.
+
+The first was an inconsistency rather than an error of judgement. The acid
+slope has always been *fitted* against logP -- for the stated reason that
+albumin binds the anion of an acidic drug, so for an acid with a pKa of four
+the distribution coefficient at pH 7.4 sits three log units below the
+partition coefficient and carries almost no information about how hard it
+binds -- and the engine *applied* it to logD(7.4). The corpus holds one acid,
+so the acid class keeps its prior and the fitted coefficient was never
+installed, which is why the mismatch survived: it could not express itself.
+
+The second is the same argument with the sign reversed, and it had not been
+made. Alpha-1-acid glycoprotein binds the *cation* of a basic drug. If that
+matters, a base's binding should track its partition coefficient rather than
+its distribution coefficient too, and that is a testable claim rather than a
+preference. Both scales are now separate coefficients offered to the model
+selector, of which at most one per class is installed, and the
+leave-one-compound-out error decides:
+
+| model for the 13 basic compounds | LOO, log-odds units |
+|---|---|
+| intercept only | 0.815 |
+| intercept + logD(7.4) (installed before) | 0.596 |
+| intercept + **logP** (installed now) | **0.536** |
+| intercept + logD + ionised fraction | 0.525 |
+| intercept + logD + TPSA | 0.644 |
+| intercept + logD + molecular weight | 0.580 |
+| intercept + logD + aromatic rings | 0.637 |
+
+The ionised-fraction model is marginally better still and was not taken: a
+base's ionised fraction and the gap between its two lipophilicity scales are
+the same quantity written twice, so that model is the logP one with a
+redundant degree of freedom, and on thirteen compounds the parsimonious form
+is the one to install. Held-out predictions move where the audit said they
+should: fluoxetine, whose measured unbound fraction is 0.015 and whose
+exposure error the occupancy audit traced to exactly this, goes from a
+held-out 0.156 to 0.044.
+
+**And it does almost nothing to the occupancy score: mean absolute error
+0.1939 to 0.1916 over the same 115 rows.** That is worth stating plainly
+rather than leaving to be inferred, because it is the useful part of the
+result. The compounds whose occupancy is most wrong are wrong by thirty to a
+hundred and eighty fold in free concentration, and they sit on the saturated
+arm of the binding curve, where dividing the concentration by two or three
+moves the occupancy by a few hundredths. The unbound fraction was the largest
+*disposition* error and it is not where the occupancy error lives. Kp,uu for
+the efflux substrates is the next candidate, and the audit says what it would
+have to be worth.
+
+## The inert-compound refusal was not reaching any real scorecard
+
+The applicability-domain refusal described above -- a pharmacodynamic row is
+out of scope when the affinity model declined every target for the structure,
+because stillness from a compound the organism never saw is not a prediction
+of no effect -- was implemented by reading the run's interaction list.
+
+The interaction list was not one of the fields the run compressor keeps, and
+**every run that reaches a reader in a real scorecard has been through the
+compressor**: a worker returns a compressed run, and so does the cache. So
+`getattr(treated, "interactions", None)` returned `None`, the refusal returned
+early, and the rows were scored against the stillness again -- the exact
+failure the refusal was written to stop. It fired only in an uncompressed
+in-process run, which is what the unit test for it used, so the test passed
+while the mechanism did nothing.
+
+It was found by a different test failing: the one that asserts the scorecard
+reports its scope gaps with reasons could not find the reason text any more.
+A test of the *reported consequence* caught what the test of the mechanism
+could not.
+
+The list now travels, carrying only the fields a reader uses, and the new
+test exercises the refusal through `_compress_part` rather than through a
+hand-built stand-in. The lesson for this codebase specifically: a reader is
+never handed a `SimulationResult`, it is handed a compressed dict, so
+anything a reader reads has to be asserted *through the compressor*.
+
+## A structural rule for receptor efficacy was tested and does not work yet
+
+The roadmap's largest open item is that functional efficacy is still inferred
+from the annotated activity of chemical neighbours, which is interpolation on
+the training manifold and fails exactly where a novel molecule matters. The
+transporter case was lifted out of that by a pharmacophore rule, so the
+question is whether the same can be done for the aminergic receptors, which
+carry 235 of the model's 441 efficacy annotations.
+
+The hypothesis is the classical message-address one: an agonist has to carry
+the endogenous ligand's pharmacophore, and an antagonist typically adds bulk
+that occupies the site without activating it. On this corpus the group
+difference is real and sizeable. Over 103 annotations at aminergic receptors
+whose endogenous ligand this model represents:
+
+| | similarity to endogenous ligand | molecular weight | excess over endogenous | aromatic rings |
+|---|---|---|---|---|
+| agonists (τ > 0.5) | 0.342 | 249 | +88 | 1.44 |
+| antagonists (\|τ\| ≤ 0.1) | 0.071 | 340 | +188 | 1.95 |
+| Cohen's *d* | **+1.04** | −1.19 | **−1.32** | −0.86 |
+
+**The rule that follows from it does not survive being held out.** A
+two-threshold classifier on similarity-to-endogenous and excess molecular
+weight scores 87.4 per cent in sample. Compound-wise -- every annotation for a
+compound held out together, which is the only honest split when the feature is
+itself a similarity -- it scores **78.6 per cent against a majority-class
+baseline of 73.8**. Nine points of the in-sample figure were the two
+thresholds fitting 51 compounds.
+
+The confusion matrix says what the five points are worth, and it is not what
+the accuracy suggests: 72 of 76 antagonist annotations correct against 9 of 27
+agonist ones. The rule is 95 per cent specific and 33 per cent sensitive -- it
+recognises that something is *not* an agonist and cannot recognise that
+something is. That makes it close to worthless here, because the fallback it
+would replace already behaves that way: where neighbours are too far the
+engine returns a transducer ratio of zero with the efficacy explicitly marked
+as not inferred, and a one-sided rule confirming antagonism adds a claim
+without adding information.
+
+It is not implemented, for that reason. The binding constraint is the agonist
+class: 18 distinct agonist compounds against 39 antagonists, which cannot
+support a classifier whatever features are chosen. This is a data problem and
+not an effort problem, which is worth knowing before anyone spends a week on
+it, and the three features above are worth keeping because they are the right
+features -- they simply need an order of magnitude more annotated agonists
+behind them.
+
+## The regional ordering error and the gain spread are one defect, not two
+
+Worth settling, because they were being tracked as separate problems. With one
+global releasing gain the model puts cortical dopamine above striatal, 8.75-fold
+against 6.85, where the corpus has 8.8 against 11.5. Replacing that one gain
+with the value each pool separately implies reproduces all four measurements by
+construction -- so there is no independent ordering defect to find. The whole
+of it is that the four pools imply four different gains, 4.87 and 5.92 in the
+two dense terminal fields against 2.72 and 2.43 in the two sparse ones.
+
+That reduces the open question to something sharp: is there a physical quantity
+the implied gains track? If so it is a mechanism. If not, a per-region gain is
+a fitted coefficient per pool, which is four fitted numbers where there is now
+one, and would buy accuracy at the cost of the only thing that makes the
+accuracy mean anything.
+
+Each candidate normalised to dorsal striatum, against the normalised gain
+actually needed, with `spread` the max-over-min of candidate ÷ needed -- 1.00
+would explain the regional difference exactly:
+
+| candidate | striatum | accumbens | cortex | cortical NA | spread |
+|---|---|---|---|---|---|
+| **needed** | 1.000 | 1.216 | 0.559 | 0.499 | -- |
+| one global gain (current) | 1.000 | 1.000 | 1.000 | 1.000 | **2.44** |
+| tissue content | 1.000 | 0.499 | 0.015 | 0.027 | 37.2 |
+| carrier Vmax | 1.000 | 0.700 | 0.030 | 0.075 | 18.6 |
+| resting turnover | 1.000 | 0.566 | 0.003 | 0.016 | 205.9 |
+| tissue content / basal | 1.000 | 0.624 | 0.188 | 0.136 | 3.68 |
+| √(content / basal) | 1.000 | 0.790 | 0.433 | 0.368 | 1.54 |
+
+Three of the five candidates are worse than having no regional term at all.
+The one that improves on it is a *square root* of a ratio whose first power
+over-predicts the spread by a factor of two, which is the signature of an
+exponent fitted to four points rather than of a mechanism, and it is not
+implemented for that reason.
+
+The mechanism that would do this honestly is a translocation cycle in which
+reverse transport saturates against the cytosolic concentration, since a
+saturating term is larger in a field that is closer to saturation. It is not
+implemented either, and the reason is that the arithmetic does not support it:
+cytosolic concentration is tissue content per unit terminal volume, and a
+sparse field has proportionally less of both, so the quotient is roughly
+regionally invariant and the term it would contribute is flat. Dopamine content
+per gram differs 65-fold between dorsal striatum and cortex, and so does
+terminal density.
+
+So the residual is recorded with its size, 2.44-fold, and with what has been
+ruled out, rather than removed. What would settle it is a releaser dose-response
+in a single region at several doses, which separates a gain from a saturation,
+and the corpus has one dose per region.
+
 ## The model was not reproducible between processes
 
 A probe run of cocaine at 10 mg/kg reported peak dopamine fold changes of

@@ -376,6 +376,41 @@ def _mm_balance(supply: float, vmax: float, km: float, kdiff: float) -> float:
     return float((-b + np.sqrt(max(disc, 0.0))) / (2.0 * kdiff))
 
 
+def _release_from_store(s: float, reserve: float, overfill_gain: float) -> float:
+    """Release per impulse as a function of store level, normalised to 1 at rest.
+
+    Three regimes, because the measurements are in three regimes and a single
+    proportionality gets two of them wrong.
+
+    *Above resting content* a fuller terminal releases more, sub-linearly:
+    quantal size is limited by vesicle volume and by the transporter filling
+    it.  This is the arm that makes an inhibitor of monoamine oxidase raise an
+    extracellular pool -- it removes intraneuronal metabolism, the store
+    rises, and release rises with it.
+
+    *Between the reserve level and rest* output is flat.  The
+    readily-releasable pool is replenished preferentially, so a terminal holds
+    its output through a moderate loss of content: partial depletion is
+    behaviourally silent, which is why reserpine's effect is sudden rather than
+    graded.
+
+    *Below the reserve level* the pool is running out and release falls with
+    it.
+
+    Both of the outer regimes were learnt by getting them wrong.  Proportional
+    coupling, `mult = s`, creates a feedback that cancels the drug it should be
+    neutral to: a reuptake blocker loses transmitter through the non-carrier
+    route, the store dips a little, release falls with it, and cocaine comes
+    out *below* vehicle in accumbens dopamine.  Clamping it instead,
+    `mult = min(s/reserve, 1)`, fixes that and silently removes the enzyme
+    inhibitor's only mechanism, because it throws away everything above rest:
+    clorgyline then moves serotonin by half a per cent.
+    """
+    if s > 1.0:
+        return 1.0 + overfill_gain * (s - 1.0)
+    return min(s / max(reserve, 1e-6), 1.0)
+
+
 def _f(x: np.ndarray, r_max: np.ndarray) -> np.ndarray:
     """Saturating threshold-linear transfer function, linear near baseline."""
     xp = np.maximum(x, 0.0)
@@ -496,6 +531,24 @@ class NeuralEngine(BaseEngine):
                          "comparable with an extracellular concentration at "
                          "all.  Without it the two live in different units "
                          "and a mass budget cannot be written."),
+                "release_overfill_gain": Param(
+                    0.6, "per unit store", Evidence.ASSUMED,
+                    "rise in release per impulse per unit store above resting "
+                    "content",
+                    cv=0.5, lower=0.0, upper=2.0,
+                    note="Sub-unity, because a vesicle that is fuller than "
+                         "usual releases more transmitter but not in "
+                         "proportion: quantal size is limited by vesicle "
+                         "volume and by the transporter filling it.  This is "
+                         "the arm of the store coupling that makes an "
+                         "inhibitor of monoamine oxidase work.  Removing "
+                         "intraneuronal metabolism raises the store above "
+                         "rest, a fuller terminal releases more per impulse, "
+                         "and the extracellular pool rises -- which is the "
+                         "real mechanism, where the single lumped Vmax used "
+                         "to produce the same effect by shrinking the "
+                         "capacity of a transporter the drug does not "
+                         "touch."),
                 "release_reserve_fraction": Param(
                     0.35, "fraction of resting content", Evidence.NOMINAL,
                     "store level below which impulse release starts to fall, "
@@ -921,8 +974,9 @@ class NeuralEngine(BaseEngine):
                 # dopamine, 0.64-fold where the measurement is a threefold
                 # rise. A reuptake blocker does not deplete a terminal field,
                 # and the model must not make it do so.
-                impulse = alpha * rate * min(
-                    store[k] / max(th["release_reserve_fraction"], 1e-6), 1.0)
+                impulse = alpha * rate * _release_from_store(
+                    store[k], th["release_reserve_fraction"],
+                    th["release_overfill_gain"])
             else:
                 # adenosine: appearance follows metabolic activity
                 impulse = (uptake_basal - leak) * (

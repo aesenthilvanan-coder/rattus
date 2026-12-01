@@ -381,13 +381,26 @@ def select_model(
 def fit_fu(corpus: Corpus) -> FitResult:
     """Fit plasma protein binding, separately for acids and bases.
 
-    Both classes are regressed on the same scale the model applies, with one
-    difference: an acid is regressed on logP rather than on logD(7.4).  Albumin
-    binds the *anion* of an acidic drug, so for an acid with a pKa of four the
-    distribution coefficient at pH 7.4 is three log units below its partition
-    coefficient and carries almost no information about how hard it binds.
-    Regressing acids on logD produced a fitted slope of the wrong sign on the
-    first pass, which is the symptom of exactly that.
+    Which lipophilicity scale a class binds on is offered to the model
+    selector rather than assumed, because it is a question about the binding
+    protein and the two scales differ by orders of magnitude for an ionised
+    compound.  Albumin binds the *anion* of an acidic drug, so for an acid
+    with a pKa of four the distribution coefficient at pH 7.4 sits three log
+    units below the partition coefficient and carries almost no information
+    about how hard it binds; regressing acids on logD produced a fitted slope
+    of the wrong sign on the first pass, which is the symptom of exactly that.
+    Alpha-1-acid glycoprotein binds the *cation* of a basic drug, which is the
+    same argument with the sign reversed, so logP is offered for bases too and
+    the leave-one-out error decides.
+
+    On this corpus's thirteen basic compounds it decides for logP: 0.536
+    against 0.596 log-odds units held out, and fluoxetine -- the compound
+    whose exposure error the occupancy audit traced to its unbound fraction,
+    measured 0.015 -- moves from a held-out prediction of 0.156 to 0.044.
+    Both scales enter as separate coefficients of which at most one is
+    installed, so the relationship that was fitted is the relationship the
+    engine applies.  That was not true before: the acid slope was fitted
+    against logP and applied to logD.
     """
     rows = corpus.select(endpoint="pk.fu_plasma")
     cmps = _compounds([r.compound for r in rows])
@@ -405,8 +418,7 @@ def fit_fu(corpus: Corpus) -> FitResult:
         d = c.desc
         acidic = d.strongest_acid_pka is not None and d.strongest_acid_pka < 7.0
         cls = "acid" if acidic else "base"
-        lipo = c.logp if acidic else c.logd74
-        groups[cls]["X"].append([1.0, -lipo])
+        groups[cls]["X"].append([1.0, -c.logd74, -c.logp])
         groups[cls]["y"].append(math.log10(fu / (1.0 - fu)))
         groups[cls]["names"].append(r.compound)
 
@@ -415,8 +427,8 @@ def fit_fu(corpus: Corpus) -> FitResult:
     for cls in ("base", "acid"):
         g = groups[cls]
         if len(g["y"]) < 4:
-            for suffix in ("icpt", "slope"):
-                k = f"fu_{suffix}_{cls}"
+            for k in (f"fu_icpt_{cls}", f"fu_slope_{cls}",
+                      f"fu_slope_{cls}_logp"):
                 coeffs[k] = DISPOSITION_DEFAULTS[k]
             n_g = len(g["y"])
             dropped[f"{cls}s"] = (
@@ -425,12 +437,17 @@ def fit_fu(corpus: Corpus) -> FitResult:
                 "the prior was kept")
             continue
         X_, y_ = np.array(g["X"]), np.array(g["y"])
+        icpt, s_d, s_p = (f"fu_icpt_{cls}", f"fu_slope_{cls}",
+                          f"fu_slope_{cls}_logp")
         sel = select_model(
-            X_, y_, [f"fu_icpt_{cls}", f"fu_slope_{cls}"],
-            candidates=[[f"fu_icpt_{cls}"], [f"fu_icpt_{cls}", f"fu_slope_{cls}"]],
-            prior={f"fu_icpt_{cls}": DISPOSITION_DEFAULTS[f"fu_icpt_{cls}"],
-                   f"fu_slope_{cls}": DISPOSITION_DEFAULTS[f"fu_slope_{cls}"]},
-            signs={f"fu_slope_{cls}": +1},     # binding rises with lipophilicity
+            X_, y_, [icpt, s_d, s_p],
+            # one lipophilicity scale or the other, never both: they are two
+            # measurements of the same property and fitting both would split a
+            # coefficient between collinear columns rather than choose
+            candidates=[[icpt], [icpt, s_d], [icpt, s_p]],
+            prior={k: DISPOSITION_DEFAULTS[k] for k in (icpt, s_d, s_p)},
+            # binding rises with lipophilicity on whichever scale
+            signs={s_d: +1, s_p: +1},
             ridge=1e-2,
         )
         coeffs.update(sel["coefficients"])
@@ -711,11 +728,21 @@ def fit_clint(corpus: Corpus, *, fu_coeffs: dict[str, float]) -> FitResult:
 
 
 def _predicted_fu(c: Compound, coeffs: dict[str, float]) -> float:
+    """The same expression `derive_disposition` applies, kept in step with it.
+
+    Both lipophilicity scales appear here for the same reason they appear
+    there: the calibration installs at most one per class, and a coefficient
+    has to be applied to the scale it was fitted against.  The clearance fit
+    reads this to get the unbound fraction each measured clearance implies, so
+    a divergence between the two would put the fu fit's chosen scale and the
+    clearance fit's assumed scale quietly out of agreement.
+    """
     d = c.desc
     acidic = d.strongest_acid_pka is not None and d.strongest_acid_pka < 7.0
-    icpt = coeffs["fu_icpt_acid"] if acidic else coeffs["fu_icpt_base"]
-    slope = coeffs["fu_slope_acid"] if acidic else coeffs["fu_slope_base"]
-    lr = icpt - slope * c.logd74
+    cls = "acid" if acidic else "base"
+    lr = (coeffs[f"fu_icpt_{cls}"]
+          - coeffs[f"fu_slope_{cls}"] * c.logd74
+          - coeffs.get(f"fu_slope_{cls}_logp", 0.0) * c.logp)
     return float(np.clip(1.0 / (1.0 + 10 ** (-lr)), 5e-4, 1.0))
 
 

@@ -175,6 +175,106 @@ def _directions_agree(pred_fold: float, obs_fold: float) -> bool:
     return _direction(pred_fold) == _direction(obs_fold)
 
 
+#: Default window statistic for the engine tables that are read over a window.
+#:
+#: A cardiorespiratory or thermal drug effect is conventionally reported as the
+#: maximal change -- "lowered core temperature by 1.2 degrees", not "by 1.2
+#: degrees on average over two hours" -- so the physiological readers take the
+#: extremum on the effect's own side of the vehicle.  A hormone is a
+#: concentration in a sample taken at some point inside the stated interval,
+#: like an occupancy, so the endocrine readers take the mean.  Either is
+#: overridden by a row that states its own `window_statistic`.
+TABLE_WINDOW_STATISTIC = {"sys": "peak", "endo": "mean"}
+
+
+def _table_window(res, obs, prefix: str, key: str,
+                  reference: float | None = None) -> float | None:
+    """One entry of an engine's table, as a statistic over the row's window.
+
+    ``None`` means this run carries no trajectory for that table -- a cached
+    result from before they were recorded -- and the caller falls back on the
+    final-state table, which is the reading this replaced.
+
+    The reason it was replaced is in `core.engine.table_over_history`: a run
+    continues past the window it is serving, so the final state is the
+    organism at a time nothing was measured at.  For amphetamine 2 mg/kg ip
+    against a (0, 120) minute window the heart-rate change is -3.3 bpm at the
+    end of the run, -5.8 as the window mean and -8.8 at the window extremum,
+    so which instant is read moves the answer by more than twofold.
+    """
+    got = _inside_window(res, obs, prefix, key)
+    if got is None:
+        return None
+    w, reached = got
+    if not reached:
+        raise OutOfScope(
+            f"the observation's window is {obs.window_min[0]:.0f}-"
+            f"{obs.window_min[1]:.0f} min, which the simulation does not reach")
+
+    stat = obs.window_statistic or TABLE_WINDOW_STATISTIC[prefix]
+    if stat == "endpoint":
+        return float(w[-1])
+    if stat == "mean":
+        return float(w.mean())
+    # peak: the furthest excursion from the reference, on whichever side it
+    # lies, so a fall is read as a trough rather than as its own recovery
+    ref = float(w[0] if reference is None else reference)
+    return float(w[int(np.argmax(np.abs(w - ref)))])
+
+
+def _windowed_delta(t, v, obs, prefix: str, key: str, what: str) -> float:
+    """Treated-minus-vehicle for one table entry, over the row's window.
+
+    The vehicle is reduced to its own mean over the window first, for the same
+    reason the dialysis reader does it: an untreated animal is stationary here
+    by construction, so its mean is its level, and using it rather than a
+    matched instant keeps a stray solver step in the vehicle run out of the
+    difference.
+    """
+    base = _window_mean(v, obs, prefix, key)
+    tv = _table_window(t, obs, prefix, key, reference=base)
+    if tv is None or base is None:
+        # no trajectory: the final-state tables, read as they used to be
+        tbl = _final_table(t, prefix)
+        vbl = _final_table(v, prefix)
+        return _need(tbl.get(key), what) - _need(vbl.get(key), what)
+    return tv - base
+
+
+def _inside_window(res, obs, prefix: str, key: str
+                   ) -> tuple[np.ndarray, bool] | None:
+    """The samples of ``<prefix>_<key>`` that fall inside the row's window.
+
+    ``None`` means the run carries no such series at all, which is a different
+    thing from a window the run does not reach: the first is a cached result
+    from before the series was recorded and the caller falls back on the
+    final state, the second is a refusal.  The flag distinguishes them.
+    """
+    ts = getattr(res, "timeseries", None) or {}
+    tt = np.asarray(ts.get(f"{prefix}_time_h", []), dtype=float)
+    arr = ts.get(f"{prefix}_{key}")
+    if tt.size == 0 or arr is None:
+        return None
+    arr = np.asarray(arr, dtype=float)
+    if arr.size != tt.size:
+        return None
+    lo, hi = obs.window_min
+    minutes = tt * 60.0
+    inside = (minutes >= lo - 1e-9) & (minutes <= hi + 1e-9)
+    return arr[inside], bool(inside.any())
+
+
+def _window_mean(res, obs, prefix: str, key: str) -> float | None:
+    got = _inside_window(res, obs, prefix, key)
+    if got is None or not got[1]:
+        return None
+    return float(got[0].mean())
+
+
+def _final_table(res, prefix: str) -> dict:
+    return res.systemic if prefix == "sys" else res.endocrine
+
+
 def _ratio(treated: float | None, vehicle: float | None, obs: InVivoObs) -> float:
     """Express a treated/vehicle ratio in the observation's own basis."""
     if treated is None or vehicle is None:
@@ -190,35 +290,140 @@ def _behaviour(res: SimulationResult, key: str) -> float | None:
     return None if v is None else float(v)
 
 
-def _ethogram(res: SimulationResult, state: str) -> float:
+def _ethogram(res: SimulationResult, state: str,
+              obs: InVivoObs | None = None) -> float:
+    """Fraction of time in a behavioural state, over the row's interval.
+
+    The whole-run fraction is the fallback, and it answers a different
+    question: the run continues twenty minutes past the latest window it
+    serves, and this corpus's behaviour windows are frequently five minutes
+    wide, so the run can be an order of magnitude longer than the interval
+    scored.  Both animals are diluted, and towards no effect, so it does not
+    cancel in a ratio.
+    """
+    if obs is not None:
+        w = _ethogram_window(res, obs, state)
+        if w is not None:
+            return w[0]
     for row in res.ethogram:
         if row["state"] == state:
             return float(row["fraction"])
     return 0.0
 
 
-def _ethogram_entries(res: SimulationResult, state: str) -> float:
+def _ethogram_entries(res: SimulationResult, state: str,
+                      obs: InVivoObs | None = None) -> float:
+    """Entries into a behavioural state, counted inside the row's interval."""
+    if obs is not None:
+        w = _ethogram_window(res, obs, state)
+        if w is not None:
+            return w[1]
     for row in res.ethogram:
         if row["state"] == state:
             return float(row.get("entries", 0))
     return 0.0
 
 
+def _ethogram_window(res, obs: InVivoObs, state: str
+                     ) -> tuple[float, float] | None:
+    """(fraction of the interval in ``state``, entries into it) or None.
+
+    Exact rather than a statistic: the bout sequence gives the overlap of each
+    bout with the interval, and the entries are the transitions into the state
+    that fall inside it.  ``None`` means the run carries no bout sequence --
+    a molecular- or organ-resolution run has no ethogram at all, and a cached
+    run from before they were recorded has none either -- and the caller falls
+    back on the whole-run figure.
+    """
+    ts = getattr(res, "timeseries", None) or {}
+    times = ts.get("bout_time_s")
+    states = ts.get("bout_state")
+    if not times or not states or len(times) != len(states):
+        return None
+    end = float(ts.get("bout_end_s") or times[-1])
+    lo, hi = obs.window_min[0] * 60.0, obs.window_min[1] * 60.0
+    if hi <= lo:
+        return None
+    span = min(hi, end) - lo
+    if span <= 0:
+        raise OutOfScope(
+            f"the simulation covers {end / 60.0:.0f} min and the observation's "
+            f"window is {obs.window_min[0]:.0f}-{obs.window_min[1]:.0f} min, "
+            "which it does not reach")
+    held = 0.0
+    entries = 0
+    for k, t0 in enumerate(times):
+        t1 = float(times[k + 1]) if k + 1 < len(times) else end
+        if states[k] != state:
+            continue
+        held += max(0.0, min(t1, hi) - max(float(t0), lo))
+        # the first bout is the initial state rather than an entry into it
+        if k > 0 and lo <= float(t0) <= hi:
+            entries += 1
+    return held / span, float(entries)
+
+
+def _distance_in_window(res, obs) -> float | None:
+    """Distance travelled *inside* the row's interval, in cm.
+
+    ``body.distance`` is cumulative, so the distance over an interval is the
+    difference of the curve at its ends -- which is exact, not a statistic.
+    ``None`` means the run carries no distance trajectory, and the caller
+    falls back on the run total.
+    """
+    ts = getattr(res, "timeseries", None) or {}
+    tt = np.asarray(ts.get("body_time_h", []), dtype=float)
+    dd = ts.get("body_distance_cm")
+    if tt.size == 0 or dd is None:
+        return None
+    dd = np.asarray(dd, dtype=float)
+    if dd.size != tt.size:
+        return None
+    minutes = tt * 60.0
+    lo, hi = obs.window_min
+    if minutes[-1] + 1e-9 < lo:
+        raise OutOfScope(
+            f"the simulation covers {minutes[-1]:.0f} min and the observation's "
+            f"window starts at {lo:.0f} min")
+    i = int(np.searchsorted(minutes, lo, side="left"))
+    j = int(np.searchsorted(minutes, hi, side="right")) - 1
+    i = min(max(i, 0), dd.size - 1)
+    j = min(max(j, 0), dd.size - 1)
+    if j <= i:
+        return None
+    return float(dd[j] - dd[i])
+
+
 def read_locomotion(t, v, obs):
+    """Distance travelled, over the interval the row was scored over.
+
+    This used to be the *whole run's* total for both animals.  An open-field
+    row states its interval -- (0, 60) minutes for 184 of the 191 locomotion
+    rows here -- and the run goes twenty minutes past it so the exposure rows
+    sharing the simulation get their elimination phase, so the comparison was
+    an eighty-minute distance against a sixty-minute measurement.  That is not
+    a constant factor that cancels in the ratio: the extra twenty minutes are
+    the drug's tail, where a stimulant's effect is smallest and the vehicle
+    animal is still walking, so every transient effect was pulled towards one.
+    """
+    td = _distance_in_window(t, obs)
+    vd = _distance_in_window(v, obs)
+    if td is not None and vd is not None and vd > 0:
+        return _ratio(td, vd, obs)
     return _ratio(_behaviour(t, "distance_travelled_cm"),
                   _behaviour(v, "distance_travelled_cm"), obs)
 
 
 def read_rearing(t, v, obs):
-    return _ratio(_ethogram_entries(t, "rear") or 1e-9,
-                  _ethogram_entries(v, "rear") or 1e-9, obs)
+    return _ratio(_ethogram_entries(t, "rear", obs) or 1e-9,
+                  _ethogram_entries(v, "rear", obs) or 1e-9, obs)
 
 
 def read_stereotypy(t, v, obs):
     # an ordinal rating has no model counterpart in its own units; the
     # occupancy fraction is monotone in the same underlying quantity, so the
     # series is scored by rank and never by magnitude
-    return _ethogram(t, "stereotypy")
+    return _ethogram(t, "stereotypy", obs)
 
 
 #: What statistic to take over an observation's window when the row does not
@@ -293,24 +498,97 @@ def read_dialysis(t, v, obs):
     return 100.0 * r if obs.basis == "percent_of_baseline" else r
 
 
-def read_occupancy(t, v, obs):
-    target = obs.measure
-    best = None
-    for row in t.occupancy:
-        site = row["site"]
-        name, _, region = site.partition("@")
+#: What statistic to take over an occupancy observation's window.
+#:
+#: Unlike a dialysis challenge, an occupancy figure is not a peak effect: it
+#: is what a receptor's occupancy was when the tissue was taken, or when the
+#: scan was acquired, and the window on these rows -- thirty to ninety minutes
+#: after dosing, on every one of them -- is the interval across which the
+#: literature samples rather than a profile one study measured.  The mean over
+#: that interval is the summary of those sampling times; the peak would be the
+#: most favourable one, which is not what any of them reports.
+OCCUPANCY_WINDOW_STATISTIC = "mean"
+
+
+def _occupancy_site_series(t, obs, target: str):
+    """Every recorded occupancy series for ``target``, with its time axis.
+
+    Returns ``(minutes, [series, ...])``.  An empty time axis means the run
+    carries no occupancy trajectory at all -- a cached result from before they
+    were recorded -- which the caller must distinguish from a trajectory that
+    holds no series for this target, because the second is the model
+    predicting no interaction and the first is not a prediction of anything.
+    """
+    ts = getattr(t, "timeseries", None) or {}
+    tt = np.asarray(ts.get("occupancy_time_h", []), dtype=float)
+    if tt.size == 0:
+        return np.empty(0), []
+    found = []
+    for key, series in ts.items():
+        if not key.startswith("occupancy_") or key == "occupancy_time_h":
+            continue
+        name, _, region = key[len("occupancy_"):].partition("@")
         if name != target:
             continue
         if obs.region and region != obs.region:
             continue
-        best = max(best or 0.0, float(row.get("drug_occupancy", 0.0)))
-    if best is None:
-        # the target is in the panel but this run produced no interaction with
-        # it, which is itself a prediction: zero occupancy
-        if any(target == tgt for tgt in _panel_targets()):
-            return 0.0
-        raise OutOfScope(f"{target} is not in the model's target panel")
-    return best
+        arr = np.asarray(series, dtype=float)
+        if arr.size == tt.size:
+            found.append(arr)
+    return tt * 60.0, found
+
+
+def read_occupancy(t, v, obs):
+    """Occupancy of the stated target, over the window the row was taken in.
+
+    The reading this replaced took the occupancy table out of the final state.
+    An occupancy row is measured at a stated interval after dosing -- thirty to
+    ninety minutes, on every row in this corpus -- while the run deliberately
+    continues past it so that the exposure rows sharing the same simulation
+    get their elimination phase.  Over these compounds the unbound brain
+    concentration averaged across the stated window is two to four times the
+    end-of-run value, and occupancy is a saturating function of it, so the
+    final-state reading was biased downwards on every row not already
+    saturated.  It is the dialysis reader's old defect in a second reader.
+    """
+    target = obs.measure
+    minutes, found = _occupancy_site_series(t, obs, target)
+    if minutes.size:
+        if found:
+            lo, hi = obs.window_min
+            inside = (minutes >= lo - 1e-9) & (minutes <= hi + 1e-9)
+            if not inside.any():
+                raise OutOfScope(
+                    f"the simulation covers {minutes[-1]:.0f} min and the "
+                    f"observation's window is {lo:.0f}-{hi:.0f} min, which it "
+                    "does not reach")
+            stat = obs.window_statistic or OCCUPANCY_WINDOW_STATISTIC
+            best = 0.0
+            for arr in found:
+                w = arr[inside]
+                best = max(best, float(w.max()) if stat == "peak"
+                           else float(w[-1]) if stat == "endpoint"
+                           else float(w.mean()))
+            return best
+    else:
+        # A run from before occupancy trajectories were recorded: the final
+        # state is all there is, and is read as it used to be.
+        best = None
+        for row in t.occupancy:
+            name, _, region = row["site"].partition("@")
+            if name != target:
+                continue
+            if obs.region and region != obs.region:
+                continue
+            best = max(best or 0.0, float(row.get("drug_occupancy", 0.0)))
+        if best is not None:
+            return best
+    # Nothing for this target in this run.  If the panel contains it, the
+    # model is predicting no interaction with it, which is a prediction of
+    # zero occupancy and is scored as one.
+    if target in _panel_targets():
+        return 0.0
+    raise OutOfScope(f"{target} is not in the model's target panel")
 
 
 def _panel_targets() -> set[str]:
@@ -407,21 +685,38 @@ def _terminal_half_life(res: SimulationResult) -> float:
     return float(math.log(2.0) / -slope)
 
 
+#: The systemic table entry each physiology measure is read from.
+_SYSTEMIC_KEY = {
+    "heart_rate": ("heart_rate_bpm", "heart rate"),
+    "mean_arterial_pressure": ("mean_arterial_pressure_mmHg", "pressure"),
+    "qtc": ("QTc_ms", "QTc"),
+    "core_temperature": ("core_temperature_c", "temperature"),
+}
+
+
 def read_physiology(t, v, obs):
+    """A cardiorespiratory or thermal change, over the window it was measured in.
+
+    These readers took the systemic table out of the final state, which for a
+    short-acting compound is well past the effect: amphetamine 2 mg/kg ip
+    against this corpus's (0, 120) minute window gives a heart-rate change of
+    -3.3 bpm at the end of the run, -5.8 as the window mean and -8.8 at the
+    window extremum, and a temperature change of +0.36, +0.43 and +0.52 C.
+    The convention in this literature is the maximal change, so the extremum
+    is what is read unless the row states otherwise.
+    """
     m = obs.measure
     st, sv = t.systemic, v.systemic
-    if m == "heart_rate":
-        return _need(st.get("heart_rate_bpm"), "heart rate") - _need(
-            sv.get("heart_rate_bpm"), "heart rate")
-    if m == "mean_arterial_pressure":
-        return _need(st.get("mean_arterial_pressure_mmHg"), "pressure") - _need(
-            sv.get("mean_arterial_pressure_mmHg"), "pressure")
-    if m == "qtc":
-        return _need(st.get("QTc_ms"), "QTc") - _need(sv.get("QTc_ms"), "QTc")
-    if m == "core_temperature":
-        return _need(st.get("core_temperature_c"), "temperature") - _need(
-            sv.get("core_temperature_c"), "temperature")
+    if m in _SYSTEMIC_KEY:
+        key, what = _SYSTEMIC_KEY[m]
+        return _windowed_delta(t, v, obs, "sys", key, what)
     if m == "respiratory_rate":
+        tv = _table_window(t, obs, "sys", "respiratory_rate_per_min",
+                           reference=_window_mean(v, obs, "sys",
+                                                  "respiratory_rate_per_min"))
+        bv = _window_mean(v, obs, "sys", "respiratory_rate_per_min")
+        if tv is not None and bv is not None:
+            return _ratio(tv, bv, obs)
         return _ratio(st.get("respiratory_rate_per_min"),
                       sv.get("respiratory_rate_per_min"), obs)
     if m == "arterial_oxygen_saturation":
@@ -449,6 +744,13 @@ def read_endocrine(t, v, obs):
         raise OutOfScope(
             f"{m} is not one of the hormones the endocrine engine integrates")
     k = _HORMONE_KEY[m]
+    # Over the window, for the reason in `_table_window`: a hormone row is a
+    # concentration in a sample taken inside the stated interval, and the run
+    # continues past it.
+    tv = _window_mean(t, obs, "endo", k)
+    bv = _window_mean(v, obs, "endo", k)
+    if tv is not None and bv is not None:
+        return _ratio(tv, bv, obs)
     return _ratio(t.endocrine.get(k), v.endocrine.get(k), obs)
 
 
@@ -467,11 +769,11 @@ def read_behaviour(t, v, obs):
     if m in _SIGN_STATE:
         state = _SIGN_STATE[m]
         if m in ("head_twitch", "wet_dog_shake", "yawn"):
-            return _ethogram_entries(t, state)
+            return _ethogram_entries(t, state, obs)
         if obs.basis in ("fraction_of_vehicle", "percent_of_baseline"):
-            return _ratio(_ethogram(t, state) or 1e-9,
-                          _ethogram(v, state) or 1e-9, obs)
-        return _ethogram(t, state)
+            return _ratio(_ethogram(t, state, obs) or 1e-9,
+                          _ethogram(v, state, obs) or 1e-9, obs)
+        return _ethogram(t, state, obs)
     if m in ("flat_body_posture", "forepaw_treading"):
         raise OutOfScope(
             "the ethogram has no posture states for the 5-HT1A syndrome; "
@@ -509,7 +811,7 @@ def read_motor(t, v, obs):
     if m == "stride_frequency":
         return _ratio(t.gait.get("freq_hz"), v.gait.get("freq_hz"), obs)
     if m == "tremor":
-        return _ethogram(t, "tremor")
+        return _ethogram(t, "tremor", obs)
     if m == "rotarod_latency":
         raise OutOfScope(
             "the rotarod needs a balance task on a moving substrate; the limb "
@@ -741,9 +1043,69 @@ class RunRequest:
                 f"{self.resolution}|{self.hours:g}|{self.preparation}")
 
 
+_INERT_MEMO: dict[str, bool] = {}
+
+
+def _inert_compounds(names: Iterable[str]) -> frozenset[str]:
+    """Those for which the affinity model declines every target.
+
+    One molecular-engine profile each, no simulation.  Deterministic across
+    processes because the fingerprint is, which is the only reason a planner
+    may depend on it: a plan that differed between the parent and a worker
+    would be a plan nobody could reproduce.
+    """
+    want = [n for n in sorted(set(names)) if n not in _INERT_MEMO]
+    if want:
+        rat = VirtualRat(None)
+        for name in want:
+            try:
+                _cmp, inter = rat.register(
+                    CompoundSpec(name=name, smiles=STRUCTURES[name],
+                                 doses=[DoseSpec(mg_per_kg=1.0, route="ip")]))
+            except Exception:                  # pragma: no cover - defensive
+                continue
+            _INERT_MEMO[name] = not inter
+    return frozenset(n for n in set(names) if _INERT_MEMO.get(n))
+
+
+#: Why a pharmacodynamic row is refused for a structure the affinity model
+#: declined every target for.  One text, used both by the reader and by the
+#: scorecard's own loop, because the planner no longer commissions a
+#: simulation for such a row and the two paths must say the same thing: a
+#: refusal that arrived as "not planned" would read as a gap in the
+#: bookkeeping rather than as the applicability-domain statement it is.
+INERT_REFUSAL = (
+    "the affinity model declined every target for this structure, so the "
+    "organism is pharmacologically inert to it and nothing downstream can "
+    "respond. That is an applicability-domain refusal, not a prediction that "
+    "the compound has no effect: supply a measured affinity, or add the "
+    "target, to make this row scoreable")
+
+
+#: How many finished simulations between cache checkpoints during a pass.
+_CACHE_CHECKPOINT_EVERY = 20
+
+
+def _write_cache(path: Path, fingerprint: str, runs: dict[str, Any]) -> None:
+    """Write the run cache, atomically.
+
+    Via a temporary file in the same directory and a rename, because the
+    checkpoint now happens while a pass is still running: a process killed
+    half way through a plain write leaves a truncated JSON file, and the next
+    pass would fail to parse it and throw away every run it holds.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".partial")
+    tmp.write_text(json.dumps({"fingerprint": fingerprint, "runs": runs},
+                              indent=0))
+    tmp.replace(path)
+
+
 def plan(corpus: Corpus, *, domains: Sequence[str] | None = None,
          compounds: Sequence[str] | None = None,
-         max_hours: float = 4.0) -> tuple[list[RunRequest], list[InVivoObs]]:
+         max_hours: float = 4.0,
+         inert: frozenset[str] | None = None
+         ) -> tuple[list[RunRequest], list[InVivoObs]]:
     """Group the corpus into the smallest set of simulations that covers it.
 
     One simulation serves every observation that shares a compound, dose and
@@ -751,7 +1113,25 @@ def plan(corpus: Corpus, *, domains: Sequence[str] | None = None,
     to cover the latest measurement window.  Requests are merged upwards, so
     an observation needing the arena pulls the whole group to integrated
     resolution rather than causing a second run.
+
+    A compound the affinity model declines every target for is handled here
+    rather than paid for and then refused.  Its pharmacodynamic rows cannot be
+    scored whatever the simulation does -- see `_require_a_pharmacology` -- so
+    they must not be allowed to pull its runs up to integrated resolution.
+    Valproate is the live case: it needs histone deacetylase and the GABA
+    transaminase, and before this its locomotion, behaviour and motor rows
+    were commissioning whole arena-resolution animals whose only use was to be
+    declared out of scope. The profile is a molecular-engine call with no
+    simulation behind it, so asking the question is free beside the runs it
+    saves.
     """
+    if inert is None:
+        inert = _inert_compounds(
+            {obs.compound for obs in corpus
+             if (not compounds or obs.compound in compounds)
+             and obs.compound != "vehicle"
+             and obs.compound in STRUCTURES
+             and obs.compound not in UNSTRUCTURED})
     wanted: dict[tuple[str, float, str, str], dict[str, float]] = {}
     scope: list[InVivoObs] = []
     for obs in corpus:
@@ -766,6 +1146,11 @@ def plan(corpus: Corpus, *, domains: Sequence[str] | None = None,
             continue
         if obs.domain in UNREPRESENTED_DOMAINS:
             # in scope for reporting, but nothing to simulate for it
+            scope.append(obs)
+            continue
+        if obs.compound in inert and obs.domain in PHARMACODYNAMIC_DOMAINS:
+            # in scope for reporting, and refused at scoring with the reason;
+            # nothing it could ask for would make it scoreable
             scope.append(obs)
             continue
         res = DOMAIN_RESOLUTION.get(obs.domain, "integrated")
@@ -919,6 +1304,18 @@ def _compress(run: dict[str, Any]) -> dict[str, Any]:
 def _compress_part(res: SimulationResult) -> dict[str, Any]:
     """The readable parts of one run, which is what every reader works from."""
     return {
+        # The interaction list, because `_require_a_pharmacology` reads it to
+        # refuse a pharmacodynamic row for a compound the affinity model
+        # declined every target for.  Leaving it out meant that refusal fired
+        # only on an uncompressed in-process run and never on a worker's or a
+        # cached one -- which is every real scorecard -- so those rows were
+        # silently scored against the resulting stillness again.  Only the
+        # fields a reader uses travel; the rest of each interaction is large
+        # and nothing downstream of here reads it.
+        "interactions": [{"target": i.get("target"),
+                          "pKi": i.get("pKi"),
+                          "mechanism": i.get("mechanism")}
+                         for i in res.interactions],
         "behaviour": res.behaviour,
         "ethogram": res.ethogram,
         "systemic": res.systemic,
@@ -941,13 +1338,32 @@ def _compress_part(res: SimulationResult) -> dict[str, Any]:
         "timeseries": {k: res.timeseries.get(k)
                        for k in ("time_h", "plasma_uM", "brain_uM",
                                  "neural_time_h", "noci_time_h",
-                                 "noci_sensitisation")
+                                 "noci_sensitisation", "occupancy_time_h")
                        if k in res.timeseries}
+        | {k: v for k, v in res.timeseries.items()
+           if k.startswith("occupancy_")}
+        # Only the entries a reader actually takes a window statistic over.
+        # Carrying every table entry would put eight thousand floats per run
+        # into the cache and across the process boundary for nothing.
+        | {k: v for k, v in res.timeseries.items()
+           if k in _WINDOWED_TABLE_KEYS
+           or k in ("body_time_h", "body_distance_cm",
+                    "bout_time_s", "bout_state", "bout_end_s")}
         | {k: v for k, v in res.timeseries.items()
            if k.startswith("noci_") and k.endswith("_drive")}
         | {k: v for k, v in res.timeseries.items()
            if k.startswith("transmitter_")},
     }
+
+
+#: The table trajectories the readers need, and nothing else.
+_WINDOWED_TABLE_KEYS = frozenset(
+    {"sys_time_h", "endo_time_h"}
+    | {f"sys_{k}" for k in ("heart_rate_bpm", "mean_arterial_pressure_mmHg",
+                            "QTc_ms", "core_temperature_c",
+                            "respiratory_rate_per_min")}
+    | {f"endo_{k}" for k in _HORMONE_KEY.values()}
+)
 
 
 class _Shim:
@@ -1026,12 +1442,7 @@ def _require_a_pharmacology(obs: InVivoObs, treated) -> None:
     if inter is None:
         return
     if len(inter) == 0:
-        raise OutOfScope(
-            "the affinity model declined every target for this structure, so "
-            "the organism is pharmacologically inert to it and nothing "
-            "downstream can respond. That is an applicability-domain refusal, "
-            "not a prediction that the compound has no effect: supply a "
-            "measured affinity, or add the target, to make this row scoreable")
+        raise OutOfScope(INERT_REFUSAL)
 
 
 def _score_one(obs: InVivoObs, treated, vehicle) -> Score:
@@ -1079,10 +1490,18 @@ def _score_one(obs: InVivoObs, treated, vehicle) -> Score:
 
     # absolute quantities: occupancy fractions, exposures, hormone levels
     if obs.endpoint.startswith("occupancy."):
-        err = abs(pred - obs.value)          # already a fraction of receptors
+        # Absolute error in the fraction of receptors, and deliberately no
+        # sign.  What used to be recorded here was `(pred >= 0.5) == (obs >=
+        # 0.5)` -- whether both put more than half the receptors under the
+        # drug -- which is not a direction of effect at all, and it was being
+        # pooled into a headline called "direction agreement".  Over the
+        # occupancy domain alone that line read 76% while saying nothing about
+        # any direction, and it was the only accuracy figure the domain
+        # reported, because the fold statistics are undefined for it.  The
+        # occupancy block in the scorecard now carries the error itself.
+        err = abs(pred - obs.value)
         return Score(predicted=float(pred), status="scored", mode="delta",
-                     error=float(err),
-                     sign_agrees=(pred >= 0.5) == (obs.value >= 0.5), **base)
+                     error=float(err), **base)
     if obs.value > 0 and pred > 0:
         l2 = math.log2(pred) - math.log2(obs.value)
         return Score(predicted=float(pred), status="scored", mode="magnitude",
@@ -1188,6 +1607,18 @@ class Scorecard:
     def headline(self) -> dict[str, Any]:
         mag = [s.error for s in self.scored()
                if s.mode == "magnitude" and s.error is not None]
+        # Absolute-unit endpoints -- an occupancy fraction, a temperature
+        # change, a heart-rate delta -- have no fold error, and reporting only
+        # the fold statistics left a domain made entirely of them, as
+        # occupancy is, showing n/a for its accuracy while the numbers were
+        # sitting in the score objects.  A normalised delta error is a
+        # different quantity from a fold error and is reported as one, never
+        # pooled with it.
+        dlt = [s.error for s in self.scored()
+               if s.mode == "delta" and s.error is not None]
+        occ = [abs(s.predicted - s.observed) for s in self.scored()
+               if s.endpoint.startswith("occupancy.")
+               and s.predicted is not None]
         signs = [s.sign_agrees for s in self.scores if s.sign_agrees is not None]
         ser = [x.spearman for x in self.series if x.spearman is not None]
         return {
@@ -1201,6 +1632,13 @@ class Scorecard:
             "median_fold_error": (None if not mag else round(2 ** _median(mag), 2)),
             "within_2x": _frac([m <= 1.0 for m in mag]),
             "within_3x": _frac([m <= math.log2(3.0) for m in mag]),
+            "delta_observations": len(dlt),
+            "median_normalised_delta_error": _median(dlt),
+            "occupancy_observations": len(occ),
+            "median_occupancy_error": _median(occ),
+            "mean_occupancy_error": (None if not occ
+                                     else round(sum(occ) / len(occ), 4)),
+            "occupancy_within_0_1": _frac([e <= 0.10 for e in occ]),
             "sign_agreement": _frac(signs),
             "median_series_spearman": _median(ser),
             "series_monotone_agreement": _frac([s >= 0.5 for s in ser]),
@@ -1280,7 +1718,17 @@ def run_scorecard(
     """
     corpus = corpus or CORPUS
     say = progress or (lambda _m: None)
-    requests, in_scope = plan(corpus, domains=domains, compounds=compounds)
+    # Computed once and shared with the planner, because the scoring loop
+    # needs it too: a pharmacodynamic row of an inert compound has no run by
+    # design, and without this it would be reported as "not planned" rather
+    # than as the applicability-domain refusal it is.
+    inert = _inert_compounds(
+        {o.compound for o in corpus
+         if (not compounds or o.compound in compounds)
+         and o.compound != "vehicle" and o.compound in STRUCTURES
+         and o.compound not in UNSTRUCTURED})
+    requests, in_scope = plan(corpus, domains=domains, compounds=compounds,
+                              inert=inert)
     if limit:
         requests = requests[:limit]
         keep = {(r.compound, r.dose_mg_kg, r.route) for r in requests}
@@ -1307,16 +1755,28 @@ def run_scorecard(
         say(f"{len(todo)} simulations to run on {workers} workers "
             f"({len(requests) - len(todo)} already cached)")
         done = 0
+        checkpointed = 0
         # One process per simulation, through the runner in ``core.parallel``
         # rather than a process pool.  Two reasons, both of which showed up in
         # practice: memory is handed back to the operating system between runs
         # instead of ratcheting up until a long pass is killed, and a worker
         # that dies -- out-of-memory kill, native crash -- is reported as a
         # failed simulation instead of deadlocking the sweep.
-        def note(key: str, _value: Any, err: str | None) -> None:
-            nonlocal done
+        def note(key: str, value: Any, err: str | None) -> None:
+            nonlocal done, checkpointed
             done += 1
             say(f"  [{done}/{len(todo)}] {key} {err or 'ok'}")
+            # Checkpoint as we go.  A whole-corpus pass is 442 simulations and
+            # the integrated ones are minutes each, so writing the cache only
+            # at the end means an interruption anywhere in several hours --
+            # an out-of-memory kill of the parent, a machine going to sleep --
+            # throws away every completed run.  Each checkpoint is one JSON
+            # write of what is finished, and the next pass picks up from it.
+            if err is None and value is not None:
+                runs[key] = value
+            if cache_path and done - checkpointed >= _CACHE_CHECKPOINT_EVERY:
+                checkpointed = done
+                _write_cache(cache_path, fingerprint, runs)
 
         # The untreated animal first, once per resolution-and-duration.  It is
         # the same computation for every compound in that configuration, and
@@ -1355,9 +1815,7 @@ def run_scorecard(
         runs.update(got)
         failures.update(bad)
         if cache_path:
-            cache_path.parent.mkdir(parents=True, exist_ok=True)
-            cache_path.write_text(json.dumps(
-                {"fingerprint": fingerprint, "runs": runs}, indent=0))
+            _write_cache(cache_path, fingerprint, runs)
     wall = time.perf_counter() - t0
 
     # -- apply the readers -------------------------------------------------
@@ -1380,6 +1838,14 @@ def run_scorecard(
                 observed=obs.value, predicted=None, status="out_of_scope",
                 mode="none", basis=obs.basis, evidence=obs.evidence.value,
                 reason=UNREPRESENTED_DOMAINS[obs.domain]))
+            continue
+        if obs.compound in inert and obs.domain in PHARMACODYNAMIC_DOMAINS:
+            scores.append(Score(
+                compound=obs.compound, endpoint=obs.endpoint,
+                dose_mg_kg=obs.dose_mg_kg, route=obs.route, region=obs.region,
+                observed=obs.value, predicted=None, status="out_of_scope",
+                mode="none", basis=obs.basis, evidence=obs.evidence.value,
+                reason=INERT_REFUSAL))
             continue
         req = by_group.get((obs.compound, obs.dose_mg_kg, obs.route))
         run = runs.get(req.key()) if req else None
@@ -1495,6 +1961,17 @@ def render_scorecard(card: Scorecard, *, worst: int = 12) -> str:
     L.append(f"  median fold error    : {_fmt(h['median_fold_error'])}x")
     L.append(f"  within 2x            : {_pct(h['within_2x'])}")
     L.append(f"  within 3x            : {_pct(h['within_3x'])}")
+    if h["delta_observations"]:
+        L.append("absolute-unit agreement (delta endpoints, error / tolerance)")
+        L.append(f"  observations          : {h['delta_observations']}")
+        L.append(f"  median error          : "
+                 f"{_fmt(h['median_normalised_delta_error'])}")
+    if h["occupancy_observations"]:
+        L.append("receptor occupancy (absolute fraction of receptors)")
+        L.append(f"  observations          : {h['occupancy_observations']}")
+        L.append(f"  median abs error      : {_fmt(h['median_occupancy_error'])}")
+        L.append(f"  mean abs error        : {_fmt(h['mean_occupancy_error'])}")
+        L.append(f"  within 0.10           : {_pct(h['occupancy_within_0_1'])}")
     L.append("direction agreement")
     L.append(f"  sign of effect        : {_pct(h['sign_agreement'])}")
     L.append("dose-ordering agreement (rank correlation within a series)")
@@ -1505,13 +1982,14 @@ def render_scorecard(card: Scorecard, *, worst: int = 12) -> str:
     L.append("BY DOMAIN")
     L.append("-" * 78)
     L.append(f"{'domain':14s} {'obs':>5s} {'scor':>5s} {'oos':>4s} "
-             f"{'fold':>7s} {'<2x':>6s} {'sign':>6s} {'rho':>6s}")
+             f"{'fold':>7s} {'<2x':>6s} {'delta':>6s} {'sign':>6s} {'rho':>6s}")
     for dom, d in card.by_domain().items():
         fold = (None if d["median_abs_log2_error"] is None
                 else 2 ** d["median_abs_log2_error"])
         L.append(f"{dom:14s} {d['observations']:5d} {d['scored']:5d} "
                  f"{d['out_of_scope']:4d} {_fmt(fold):>7s} "
                  f"{_pct(d['fold_error_within_2x']):>6s} "
+                 f"{_fmt(d['median_normalised_delta_error']):>6s} "
                  f"{_pct(d['sign_agreement']):>6s} "
                  f"{_fmt(d['median_series_spearman']):>6s}")
     L.append("")

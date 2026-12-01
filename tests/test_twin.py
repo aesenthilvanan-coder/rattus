@@ -2069,3 +2069,512 @@ def test_a_fingerprint_is_the_same_in_every_process():
         assert other["pki"] == out[0]["pki"], (
             "predicted affinities differ between processes: "
             f"{out[0]['pki']} vs {other['pki']}")
+
+
+def test_the_releasing_gain_stays_one_number():
+    """One fitted gain, not one per pool, and a guard on that staying true.
+
+    The four pools the releaser rows cover imply four different gains, and
+    replacing the single global value with them would reproduce every
+    measurement exactly -- which is precisely why it must not be done. Five
+    physical quantities were tested as a regional scaling and none explains
+    the spread (`docs/VALIDATION.md`), so a per-pool gain would be four fitted
+    coefficients where there is one, bought with the only thing that makes the
+    accuracy mean anything.
+
+    This test is cheap and structural rather than numerical: it asserts that
+    the releasing gain is a single scalar in the parameter set and that the
+    pool table carries no per-pool releasing coefficient for it to become.
+    """
+    from rattus.engines.neural import NeuralEngine
+    from rattus.data.transmitters import pools as pool_table
+
+    th = NeuralEngine().params.nominal()
+    # The releasing *gain* specifically.  `release_overfill_gain` is a
+    # different quantity -- how much a terminal holding more than usual
+    # releases per impulse -- and is not a regional coefficient.
+    assert "releaser_turnover_gain" in th
+    assert isinstance(th["releaser_turnover_gain"], float)
+
+    fields = pool_table()[0].__dataclass_fields__
+    offenders = [f for f in fields if "releas" in f or "efflux" in f]
+    assert not offenders, (
+        f"the pool table has gained a per-pool releasing coefficient: "
+        f"{offenders}. The regional spread is a documented 2.4-fold residual "
+        "with no mechanism behind it, and absorbing it into the data table "
+        "would hide it rather than explain it.")
+
+
+def test_only_the_three_known_parameters_are_fitted():
+    """Fitted parameters are enumerated, so a fourth cannot appear quietly.
+
+    A fitted parameter is one whose value came from the endpoint it is then
+    scored against, so each one converts a domain from a test into a
+    calibration. Three are declared and documented: the releasing gain and
+    the two opioid gains. The guard is on the count and the names, because the
+    failure mode is not a bad value -- it is an extra one appearing without
+    the corresponding admission in the documentation.
+    """
+    from rattus.organism import VirtualRat, ExperimentConfig, VEHICLE
+
+    orc, _ = VirtualRat().build(
+        VEHICLE, ExperimentConfig(resolution="integrated",
+                                  duration_hours=0.01))
+    fitted = sorted(r["name"] for r in orc.audit()
+                    if r["evidence"] == "fitted")
+    assert fitted == ["opioid_spinal_gain", "opioid_supraspinal_gain",
+                      "releaser_turnover_gain"], (
+        f"the set of fitted parameters has changed: {fitted}. Each one makes "
+        "the domain it was fitted against calibration rather than validation, "
+        "so a new one needs that said in docs/VALIDATION.md.")
+
+
+# ---------------------------------------------------------------------------
+# occupancy is read over the window it was measured in
+# ---------------------------------------------------------------------------
+
+def _fake_occupancy_run(minutes, series: dict[str, list[float]]):
+    import types
+    ts = {"occupancy_time_h": [m / 60.0 for m in minutes]}
+    for site, vals in series.items():
+        ts[f"occupancy_{site}"] = list(vals)
+    return types.SimpleNamespace(timeseries=ts, occupancy=[])
+
+
+def test_an_occupancy_observation_is_not_read_at_the_end_of_the_run():
+    """The second reader with the same defect the dialysis reader had.
+
+    `read_occupancy` used to take the occupancy table out of the organism's
+    final state.  Every occupancy row in this corpus is measured thirty to
+    ninety minutes after dosing, while the run deliberately continues past
+    that window so the exposure rows sharing the simulation get their
+    elimination phase, so the table was read at a time nothing was measured
+    at.  Over haloperidol, cocaine, amphetamine and morphine the unbound brain
+    concentration averaged across the stated window is 1.8 to 3.7 times the
+    end-of-run value, and occupancy saturates in it, so the old reading was
+    biased downwards on every row that was not already saturated: across
+    haloperidol's and cocaine's fourteen rows the mean absolute error was
+    0.137 read at the end of the run against 0.078 read over the window.
+    """
+    from rattus.data.literature import InVivoObs
+
+    minutes = [0, 15, 30, 60, 90, 110]
+    run = _fake_occupancy_run(minutes, {"D2@dorsal_striatum":
+                                        [0.0, 0.9, 0.8, 0.6, 0.4, 0.1]})
+
+    def obs(**kw):
+        return InVivoObs(
+            compound="probe", endpoint="occupancy.D2", value=0.6,
+            units="fraction", basis="absolute", dose_mg_kg=0.5, route="sc",
+            window_min=(30.0, 90.0), region="dorsal_striatum", **kw)
+
+    # unstated: the mean over the interval the literature samples across
+    assert twin.read_occupancy(run, None, obs()) == pytest.approx(0.6)
+    assert twin.read_occupancy(
+        run, None, obs(window_statistic="peak")) == pytest.approx(0.8)
+    assert twin.read_occupancy(
+        run, None, obs(window_statistic="endpoint")) == pytest.approx(0.4)
+    # and the end of the run, 0.1, is not any of them
+    assert twin.read_occupancy(run, None, obs()) > 0.5
+
+
+def test_an_occupancy_window_the_run_does_not_reach_is_refused():
+    from rattus.data.literature import InVivoObs
+
+    run = _fake_occupancy_run([0, 10, 20], {"D2@dorsal_striatum":
+                                            [0.0, 0.5, 0.4]})
+    late = InVivoObs(
+        compound="probe", endpoint="occupancy.D2", value=0.6, units="fraction",
+        basis="absolute", dose_mg_kg=0.5, route="sc",
+        window_min=(30.0, 90.0), region="dorsal_striatum")
+    with pytest.raises(twin.OutOfScope):
+        twin.read_occupancy(run, None, late)
+
+
+def test_a_target_the_run_never_touched_is_scored_as_zero_occupancy():
+    """Predicting no interaction is a prediction, and is scored as one."""
+    from rattus.data.literature import InVivoObs
+
+    run = _fake_occupancy_run([0, 30, 60, 90],
+                              {"D2@dorsal_striatum": [0.0, 0.5, 0.5, 0.5]})
+    obs = InVivoObs(
+        compound="probe", endpoint="occupancy.SERT", value=0.4,
+        units="fraction", basis="absolute", dose_mg_kg=0.5, route="sc",
+        window_min=(30.0, 90.0))
+    assert twin.read_occupancy(run, None, obs) == 0.0
+    missing = InVivoObs(
+        compound="probe", endpoint="occupancy.NOT_A_TARGET", value=0.4,
+        units="fraction", basis="absolute", dose_mg_kg=0.5, route="sc",
+        window_min=(30.0, 90.0))
+    with pytest.raises(twin.OutOfScope):
+        twin.read_occupancy(run, None, missing)
+
+
+def test_a_run_records_the_occupancy_of_every_site_the_drug_reaches():
+    """Structural: without the trajectory the reader has only the final state.
+
+    The series are reconstructed from the recorded state vectors by the
+    receptor engine's own equilibrium, so this also checks they are not
+    constant -- a flat series would mean the reconstruction had read one
+    instant and broadcast it.
+    """
+    from rattus.data.literature.structures import STRUCTURES
+    from rattus.organism import CompoundSpec, DoseSpec, ExperimentConfig, VirtualRat
+
+    res = VirtualRat().run(
+        CompoundSpec(name="haloperidol", smiles=STRUCTURES["haloperidol"],
+                     doses=[DoseSpec(mg_per_kg=0.5, route="sc")]),
+        ExperimentConfig(duration_hours=110 / 60.0, resolution="molecular",
+                         behaviour=False, calibrate_biomechanics=False,
+                         wall_budget_s=300))
+    ts = res.timeseries
+    assert "occupancy_time_h" in ts
+    sites = [k for k in ts if k.startswith("occupancy_") and k != "occupancy_time_h"]
+    assert any(k.startswith("occupancy_D2@") for k in sites), sites[:5]
+    for k in sites:
+        assert len(ts[k]) == len(ts["occupancy_time_h"])
+    d2 = [ts[k] for k in sites if k.startswith("occupancy_D2@")][0]
+    assert d2[0] == pytest.approx(0.0, abs=1e-6)
+    assert max(d2) > 0.5
+    assert max(d2) > d2[-1]
+
+
+def test_the_occupancy_trajectory_agrees_with_the_final_state_table():
+    """Two routes to the same quantity, which must not have drifted apart.
+
+    The table is computed from the final state by `occupancy_table`; the last
+    point of the trajectory is computed from the last recorded state vector by
+    `occupancies`.  They are the same instant and must agree, or one of them
+    is reading something the other is not.
+    """
+    from rattus.data.literature.structures import STRUCTURES
+    from rattus.organism import CompoundSpec, DoseSpec, ExperimentConfig, VirtualRat
+
+    res = VirtualRat().run(
+        CompoundSpec(name="cocaine", smiles=STRUCTURES["cocaine"],
+                     doses=[DoseSpec(mg_per_kg=10.0, route="ip")]),
+        ExperimentConfig(duration_hours=1.0, resolution="molecular",
+                         behaviour=False, calibrate_biomechanics=False,
+                         wall_budget_s=300))
+    table = {r["site"]: float(r["drug_occupancy"]) for r in res.occupancy}
+    checked = 0
+    for key, series in res.timeseries.items():
+        if not key.startswith("occupancy_") or key == "occupancy_time_h":
+            continue
+        site = key[len("occupancy_"):]
+        if site not in table or table[site] < 1e-4:
+            continue
+        assert series[-1] == pytest.approx(table[site], abs=2e-3), site
+        checked += 1
+    assert checked >= 1
+
+
+def _fake_table_run(prefix, minutes, series: dict[str, list[float]], **final):
+    import types
+    ts = {f"{prefix}_time_h": [m / 60.0 for m in minutes]}
+    for k, vals in series.items():
+        ts[f"{prefix}_{k}"] = list(vals)
+    return types.SimpleNamespace(timeseries=ts, systemic=final.get("systemic", {}),
+                                 endocrine=final.get("endocrine", {}))
+
+
+def test_a_physiological_delta_is_read_over_the_window_not_at_the_end():
+    """The third reader with the same defect, found by auditing for it.
+
+    `read_physiology` took the systemic table out of the final state.  The run
+    continues twenty minutes past the window it is serving, so for a
+    short-acting compound that is well down the recovery: amphetamine 2 mg/kg
+    ip against this corpus's (0, 120) minute window gives a heart-rate change
+    of -3.3 bpm at the end of the run, -5.8 as the window mean and -8.8 at the
+    window extremum.
+    """
+    from rattus.data.literature import InVivoObs
+
+    minutes = [0, 30, 60, 90, 120, 140]
+    treated = _fake_table_run("sys", minutes,
+                              {"heart_rate_bpm": [350, 320, 330, 340, 346, 349]},
+                              systemic={"heart_rate_bpm": 349.0})
+    vehicle = _fake_table_run("sys", minutes,
+                              {"heart_rate_bpm": [350] * 6},
+                              systemic={"heart_rate_bpm": 350.0})
+
+    def obs(**kw):
+        return InVivoObs(
+            compound="probe", endpoint="physiology.heart_rate", value=-30.0,
+            units="bpm", basis="delta_absolute", dose_mg_kg=2.0, route="ip",
+            window_min=(0.0, 120.0), **kw)
+
+    # the maximal change, which is the convention this literature reports
+    assert twin.read_physiology(treated, vehicle, obs()) == pytest.approx(-30.0)
+    assert twin.read_physiology(
+        treated, vehicle, obs(window_statistic="endpoint")) == pytest.approx(-4.0)
+    mean = twin.read_physiology(treated, vehicle, obs(window_statistic="mean"))
+    assert -30.0 < mean < -10.0, mean
+    # and -1.0, the end of the run, is none of them
+    assert twin.read_physiology(treated, vehicle, obs()) < -20.0
+
+
+def test_a_hormone_is_read_as_the_mean_over_the_window():
+    from rattus.data.literature import InVivoObs
+
+    minutes = [0, 30, 60, 90, 110]
+    treated = _fake_table_run("endo", minutes,
+                              {"prolactin_ng_ml": [6.0, 60.0, 80.0, 90.0, 95.0]},
+                              endocrine={"prolactin_ng_ml": 95.0})
+    vehicle = _fake_table_run("endo", minutes,
+                              {"prolactin_ng_ml": [6.0] * 5},
+                              endocrine={"prolactin_ng_ml": 6.0})
+    obs = InVivoObs(
+        compound="probe", endpoint="endocrine.prolactin", value=12.0,
+        units="fold", basis="fraction_of_vehicle", dose_mg_kg=0.5, route="sc",
+        window_min=(30.0, 90.0))
+    # mean of 60, 80, 90 over 6.0
+    assert twin.read_endocrine(treated, vehicle, obs) == pytest.approx(
+        (60.0 + 80.0 + 90.0) / 3.0 / 6.0)
+
+
+def test_a_run_without_a_recorded_table_still_reads_the_final_state():
+    """A cached run from before the trajectories existed must still score.
+
+    The fallback is the reading that was replaced, so it is deliberately the
+    old number, not an error: a stale cache entry should score as it used to
+    rather than disappear from the scorecard.
+    """
+    import types
+    from rattus.data.literature import InVivoObs
+
+    treated = types.SimpleNamespace(timeseries={}, systemic={"core_temperature_c": 36.3})
+    vehicle = types.SimpleNamespace(timeseries={}, systemic={"core_temperature_c": 37.5})
+    obs = InVivoObs(
+        compound="probe", endpoint="physiology.core_temperature", value=-1.0,
+        units="C", basis="delta_absolute", dose_mg_kg=1.0, route="ip",
+        window_min=(0.0, 120.0))
+    assert twin.read_physiology(treated, vehicle, obs) == pytest.approx(-1.2)
+
+
+def test_locomotion_is_scored_over_the_interval_the_row_was_scored_over():
+    """The run outlasts the open-field session, and the surplus is the drug's tail.
+
+    The reader used to take each animal's whole-run total.  The extra twenty
+    minutes are not a constant that cancels in the ratio: they are the part of
+    the run where a stimulant's effect has decayed and the vehicle animal is
+    still walking, so every transient effect was pulled towards unity.  Here
+    the treated animal covers 3000 cm in the scored hour against the vehicle's
+    1000, a threefold effect, and then both walk the same 1000 cm in the
+    twenty minutes after it: the run totals are 4000 and 2000, which is
+    twofold.
+    """
+    import types
+    from rattus.data.literature import InVivoObs
+
+    minutes = [0, 30, 60, 80]
+
+    def run(dist, total):
+        return types.SimpleNamespace(
+            timeseries={"body_time_h": [m / 60.0 for m in minutes],
+                        "body_distance_cm": list(dist)},
+            behaviour={"distance_travelled_cm": total})
+
+    treated = run([0, 1500, 3000, 4000], 4000.0)
+    vehicle = run([0, 500, 1000, 2000], 2000.0)
+    obs = InVivoObs(
+        compound="probe", endpoint="locomotion.distance", value=3.0,
+        units="fold", basis="fraction_of_vehicle", dose_mg_kg=2.0, route="ip",
+        window_min=(0.0, 60.0))
+    assert twin.read_locomotion(treated, vehicle, obs) == pytest.approx(3.0)
+
+    # with no trajectory the run total is all there is, and is read as before
+    bare = types.SimpleNamespace(timeseries={},
+                                 behaviour={"distance_travelled_cm": 4000.0})
+    bare_v = types.SimpleNamespace(timeseries={},
+                                   behaviour={"distance_travelled_cm": 2000.0})
+    assert twin.read_locomotion(bare, bare_v, obs) == pytest.approx(2.0)
+
+
+def test_a_table_trajectory_ends_where_the_final_table_is_and_is_not_flat():
+    """Two guards on `table_over_history`, both of which caught a real bug.
+
+    The last recorded state is the final state, so the last point of every
+    series has to equal the entry the engine reports from it; if it does not,
+    the trajectory is describing a different organism from the one the rest of
+    the result describes.
+
+    And the series must actually move.  The first version of this helper left
+    `ctx.fast` in place, which holds the last derivative pass's receptor
+    occupancies and transmitter pools -- computed at the *end* of the run --
+    so every engine handed those to every snapshot and QTc, which is
+    algebraic in hERG occupancy, came back as a flat line at its final value
+    while the state vector it describes was still moving.  For haloperidol
+    1 mg/kg sc the hERG occupancy really runs 0 -> 0.55 -> 0.12 and QTc
+    72 -> 102 -> 79 ms, so reading the end of the run understates the QT
+    effect by more than fourfold.
+    """
+    from rattus.data.literature.structures import STRUCTURES
+    from rattus.organism import CompoundSpec, DoseSpec, ExperimentConfig, VirtualRat
+
+    res = VirtualRat().run(
+        CompoundSpec(name="haloperidol", smiles=STRUCTURES["haloperidol"],
+                     doses=[DoseSpec(mg_per_kg=1.0, route="sc")]),
+        ExperimentConfig(duration_hours=140 / 60.0, resolution="organ",
+                         behaviour=False, calibrate_biomechanics=False,
+                         wall_budget_s=900))
+    ts = res.timeseries
+    for prefix, table in (("sys", res.systemic), ("endo", res.endocrine)):
+        assert f"{prefix}_time_h" in ts
+        n = len(ts[f"{prefix}_time_h"])
+        checked = 0
+        for key, value in table.items():
+            series = ts.get(f"{prefix}_{key}")
+            if series is None:
+                continue
+            assert len(series) == n, key
+            assert series[-1] == pytest.approx(float(value), rel=1e-3,
+                                               abs=1e-3), key
+            checked += 1
+        assert checked >= 5, (prefix, checked)
+    herg = [float(x) for x in ts["sys_hERG_occupancy"]]
+    assert max(herg) > 2.0 * herg[-1], herg[-5:]
+    qtc = [float(x) for x in ts["sys_QTc_ms"]]
+    assert max(qtc) - min(qtc) > 10.0
+
+
+def test_the_inert_compound_refusal_survives_compression():
+    """The refusal has to reach the path a real scorecard actually takes.
+
+    `_require_a_pharmacology` reads the run's interaction list and refuses a
+    pharmacodynamic row when the affinity model declined every target.  The
+    list was not among the fields `_compress_part` keeps, and every run that
+    reaches a reader in a real scorecard has been through it -- a worker
+    returns a compressed run and so does the cache.  So the refusal fired only
+    in an uncompressed in-process run, and in every scorecard that mattered
+    the rows were scored against the resulting stillness, which is the exact
+    failure the refusal was written to stop.
+
+    Valproate is still the case in point: it needs histone deacetylase and the
+    GABA transaminase, neither of which exists in the panel, so the affinity
+    model declines every target for it.
+    """
+    from rattus.data.literature import InVivoObs
+    from rattus.data.literature.structures import STRUCTURES
+    from rattus.organism import CompoundSpec, DoseSpec, ExperimentConfig, VirtualRat
+
+    res = VirtualRat().run(
+        CompoundSpec(name="valproate", smiles=STRUCTURES["valproate"],
+                     doses=[DoseSpec(mg_per_kg=200.0, route="ip")]),
+        ExperimentConfig(duration_hours=0.4, resolution="molecular",
+                         behaviour=False, calibrate_biomechanics=False,
+                         wall_budget_s=120))
+    assert res.interactions == []
+    shim = twin._Shim(twin._compress_part(res))
+    assert hasattr(shim, "interactions") and shim.interactions == []
+
+    pd_row = InVivoObs(
+        compound="valproate", endpoint="locomotion.distance", value=0.7,
+        units="fold", basis="fraction_of_vehicle", dose_mg_kg=200.0,
+        route="ip", window_min=(0.0, 60.0))
+    with pytest.raises(twin.OutOfScope):
+        twin._require_a_pharmacology(pd_row, shim)
+
+    # and a pharmacokinetic row is still scoreable, because a free fraction
+    # follows from the structure whether or not it binds anything
+    pk_row = InVivoObs(
+        compound="valproate", endpoint="pk.fu_plasma", value=0.02,
+        units="fraction", basis="absolute", dose_mg_kg=200.0, route="ip",
+        window_min=(0.0, 240.0))
+    twin._require_a_pharmacology(pk_row, shim)
+
+
+def test_nothing_is_simulated_at_arena_resolution_for_an_inert_compound():
+    """A row that cannot be scored must not commission the animal first.
+
+    Valproate's pharmacodynamic rows are refused at scoring because the
+    affinity model declines every target for it.  Before the planner knew
+    that, those rows pulled its runs up to integrated resolution -- whole
+    arena animals, minutes each, built only to be declared out of scope --
+    and its locomotion, behaviour, motor and cognition rows are most of its
+    corpus.  The planner now asks the molecular engine first, which costs no
+    simulation at all.
+    """
+    from rattus.data.literature import CORPUS
+
+    requests, scope = twin.plan(CORPUS, compounds=["valproate"])
+    assert requests, "the pharmacokinetic rows still need runs"
+    assert all(r.resolution == "molecular" for r in requests), requests
+    # the rows are still reported, with their reason, rather than dropped
+    assert len(scope) > len(requests)
+    assert twin._inert_compounds(["valproate"]) == frozenset({"valproate"})
+    assert twin._inert_compounds(["haloperidol"]) == frozenset()
+
+
+def test_the_run_cache_is_written_atomically_and_checkpointed(tmp_path):
+    """A whole-corpus pass is hours long; losing it to one interruption is not
+    acceptable, and a half-written cache file is worse than none.
+
+    `_write_cache` goes through a temporary file in the same directory and a
+    rename, so a reader either sees the previous cache or the new one.  The
+    checkpoint interval exists so that an interrupted pass keeps what it
+    finished.
+    """
+    path = tmp_path / "nested" / "cache.json"
+    twin._write_cache(path, "fp1", {"a": {"x": 1}})
+    import json
+    blob = json.loads(path.read_text())
+    assert blob["fingerprint"] == "fp1" and blob["runs"] == {"a": {"x": 1}}
+    assert not list(path.parent.glob("*.partial"))
+
+    twin._write_cache(path, "fp1", {"a": {"x": 1}, "b": {"x": 2}})
+    assert len(json.loads(path.read_text())["runs"]) == 2
+    assert not list(path.parent.glob("*.partial"))
+    assert twin._CACHE_CHECKPOINT_EVERY >= 1
+
+
+def test_an_ethogram_row_is_scored_over_its_own_interval():
+    """Behaviour windows here are often five minutes and the run is eighty.
+
+    A whole-run fraction or count answers a different question from the one
+    the row asked.  Both animals are diluted and the dilution is towards no
+    effect, so it does not cancel in a ratio either.  The bout sequence
+    answers any interval exactly: the time in a state is the overlap of the
+    interval with that state's bouts, and the entries are the transitions into
+    it that fall inside it.
+    """
+    import types
+    from rattus.data.literature import InVivoObs
+
+    # rest 0-600, groom 600-900, rest 900-1200, groom 1200-1500, rest to 4800
+    run = types.SimpleNamespace(
+        timeseries={"bout_time_s": [0.0, 600.0, 900.0, 1200.0, 1500.0],
+                    "bout_state": ["rest", "groom", "rest", "groom", "rest"],
+                    "bout_end_s": 4800.0},
+        ethogram=[{"state": "groom", "time_s": 600.0, "fraction": 0.125,
+                   "entries": 2}])
+    vehicle = types.SimpleNamespace(
+        timeseries={"bout_time_s": [0.0], "bout_state": ["rest"],
+                    "bout_end_s": 4800.0},
+        ethogram=[{"state": "groom", "time_s": 0.0, "fraction": 0.0,
+                   "entries": 0}])
+
+    def obs(lo, hi, **kw):
+        return InVivoObs(
+            compound="probe", endpoint="behaviour.grooming", value=3.0,
+            units="fold", basis="fraction_of_vehicle", dose_mg_kg=1.0,
+            route="ip", window_min=(lo, hi), **kw)
+
+    # 10-25 min is 600-1500 s, which holds both grooming bouts: 600 s of
+    # grooming in a 900 s interval
+    assert twin._ethogram(run, "groom", obs(10.0, 25.0)) == pytest.approx(2 / 3)
+    # 0-10 min: none at all, where the whole-run fraction is 0.125
+    assert twin._ethogram(run, "groom", obs(0.0, 10.0)) == pytest.approx(0.0)
+    # entries inside the interval, not over the run
+    assert twin._ethogram_entries(run, "groom", obs(0.0, 11.0)) == 1.0
+    assert twin._ethogram_entries(run, "groom", obs(0.0, 30.0)) == 2.0
+    assert twin._ethogram_entries(run, "groom", obs(0.0, 5.0)) == 0.0
+    # whole-run figures are the fallback when there is no bout sequence
+    bare = types.SimpleNamespace(timeseries={}, ethogram=run.ethogram)
+    assert twin._ethogram(bare, "groom", obs(10.0, 25.0)) == pytest.approx(0.125)
+    assert twin._ethogram_entries(bare, "groom", obs(10.0, 25.0)) == 2.0
+    # a window the run does not reach is refused rather than answered
+    with pytest.raises(twin.OutOfScope):
+        twin._ethogram(run, "groom", obs(120.0, 180.0))
+    # and the reader itself uses it
+    assert twin.read_behaviour(run, vehicle, obs(10.0, 25.0)) > 1000.0

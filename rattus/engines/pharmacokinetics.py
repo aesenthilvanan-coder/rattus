@@ -77,11 +77,34 @@ PERFUSED = ("liver", "gut", "brain", "heart", "kidney", "muscle", "fat", "rest")
 #: audit, so a prediction can always be traced to the version of the
 #: relationship that produced it.
 DISPOSITION_DEFAULTS: dict[str, float] = {
-    # plasma protein binding: log10(fu/(1-fu)) = icpt - slope * logD(7.4)
+    # Plasma protein binding:
+    #
+    #   log10(fu/(1-fu)) = icpt - slope_logd * logD(7.4) - slope_logp * logP
+    #
+    # Two lipophilicity slopes per ionisation class, of which the calibration
+    # installs at most one: which of the two scales a class binds on is a
+    # question about the binding protein, and it is decided by
+    # leave-one-compound-out error rather than assumed.
+    #
+    # It matters because the two scales differ by orders of magnitude for an
+    # ionised compound.  Albumin binds the *anion* of an acidic drug, so for
+    # an acid with a pKa of four the distribution coefficient at pH 7.4 sits
+    # three log units below the partition coefficient and carries almost no
+    # information about how hard it binds.  Alpha-1-acid glycoprotein binds
+    # the *cation* of a basic drug, which is the same argument with the sign
+    # reversed, and on this corpus's thirteen basic compounds the partition
+    # coefficient does generalise better: leave-one-out 0.536 against 0.596
+    # log-odds units, with fluoxetine -- whose measured unbound fraction is
+    # 0.015 -- moving from a held-out prediction of 0.156 to 0.044.
+    #
+    # The shipped prior is the single logD relationship the platform started
+    # with, so a checkout with no calibration file behaves as it did.
     "fu_icpt_base": 0.65,
     "fu_slope_base": 0.60,
+    "fu_slope_base_logp": 0.0,
     "fu_icpt_acid": 0.20,
     "fu_slope_acid": 0.75,
+    "fu_slope_acid_logp": 0.0,
     # tissue partitioning: a global scale, and the acidic-phospholipid term
     # that lets a protonated base accumulate in tissue above its neutral
     # partitioning
@@ -112,7 +135,8 @@ DISPOSITION_DEFAULTS: dict[str, float] = {
 #: Coefficients that did not exist when the calibration file format was first
 #: written, and whose prior value switches the mechanism off.  A fit file that
 #: lacks them is usable; see ``load_fitted``.
-_COEFFS_ADDED_AFTER_V1: frozenset[str] = frozenset({"kpuu_pgp"})
+_COEFFS_ADDED_AFTER_V1: frozenset[str] = frozenset({
+    "kpuu_pgp", "fu_slope_base_logp", "fu_slope_acid_logp"})
 
 #: The coefficients actually in force.  Mutated only by ``load_fitted`` and
 #: ``reset_coefficients``, never by a simulation.
@@ -412,12 +436,19 @@ def derive_disposition(cmp: Compound, *, measured_fu: float | None = None,
         fu = float(np.clip(measured_fu, 1e-4, 1.0))
         prov["fu_plasma"] = "measured"
     else:
-        # Austin-type lipophilicity relationship; acids bind albumin harder
+        # Austin-type lipophilicity relationship; acids bind albumin harder.
+        # Both lipophilicity scales appear, and the calibration decides which
+        # one each class binds on by leaving the other's coefficient at zero.
+        # Applying a coefficient on a different scale from the one it was
+        # fitted against is the defect this replaced: the acid slope has
+        # always been fitted against logP, for the stated reason that albumin
+        # binds the anion, and was being applied to logD(7.4).
         logd = cmp.logd74
         acidic = d.strongest_acid_pka is not None and d.strongest_acid_pka < 7.0
-        slope, icpt = ((C["fu_slope_acid"], C["fu_icpt_acid"]) if acidic
-                       else (C["fu_slope_base"], C["fu_icpt_base"]))
-        log_ratio = icpt - slope * logd           # log10(fu/(1-fu))
+        cls = "acid" if acidic else "base"
+        log_ratio = (C[f"fu_icpt_{cls}"]
+                     - C[f"fu_slope_{cls}"] * logd
+                     - C[f"fu_slope_{cls}_logp"] * logp)
         fu = 1.0 / (1.0 + 10 ** (-log_ratio))
         fu = float(np.clip(fu, 5e-4, 1.0))
         prov["fu_plasma"] = "derived:lipophilicity_prior"

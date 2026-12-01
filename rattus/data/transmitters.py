@@ -132,8 +132,13 @@ def pools() -> list[Pool]:
              note="the densest dopamine terminal field in the brain; uptake "
                   "dominates its extracellular clearance, and a COMT "
                   "inhibitor accordingly does almost nothing to striatal "
-                  "extracellular dopamine, which is the measurement this 5% "
-                  "is taken from"),
+                  "extracellular dopamine, which is the measurement this "
+                  "share is qualitatively taken from.  Its *value* is not "
+                  "that measurement: 0.020 is the largest share this pool's "
+                  "own measured content and turnover can pay for at the "
+                  "elevenfold rise a releaser produces, which is a tighter "
+                  "bound than the dialysis result and is what sets it.  See "
+                  "test_noncarrier_share_is_affordable_on_the_mass_budget"),
         Pool("DA_accumbens", "dopamine", ("nucleus_accumbens",),
              "DA_VTA", basal_uM=0.0080, vmax=2.8, km=0.20,
              noncarrier_share=0.018,
@@ -157,11 +162,18 @@ def pools() -> list[Pool]:
                   "main route at all: the cortex has few dopamine "
                   "transporters, COMT is estimated to carry about 60% of "
                   "frontal-cortical dopamine turnover against about 15% in "
-                  "the striatum, and -- the figure that actually belongs in "
-                  "this field -- about half of basal prefrontal dopamine "
-                  "*clearance* is attributed to COMT directly.  That is where "
-                  "this 55% comes from, and it is a measurement about COMT, "
-                  "not about any releaser"),
+                  "the striatum, and about half of basal prefrontal dopamine "
+                  "*clearance* is attributed to COMT directly.  Neither of "
+                  "those is the number in this field.  Both are shares of "
+                  "turnover at rest, and a first-order route is the only one "
+                  "that keeps scaling once the carrier saturates, so either "
+                  "of them would destroy more dopamine per hour at a "
+                  "releaser-driven rise than this sparse terminal field "
+                  "contains.  0.113 is the largest share the measured "
+                  "cortical content of 0.98 nmol/g and its turnover can pay "
+                  "for -- a published figure overruled by a mass balance -- "
+                  "and it is still the largest of any pool here, which is the "
+                  "qualitative statement the COMT measurements support"),
         Pool("DA_midbrain", "dopamine", ("substantia_nigra", "vta"),
              "DA_SNc", basal_uM=0.0060, vmax=1.2, km=0.20,
              noncarrier_share=0.006,

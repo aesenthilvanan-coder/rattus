@@ -1,10 +1,12 @@
 {
  "dataset": "87 measured rat pharmacokinetic observations from the in vivo corpus",
  "coefficients": {
-  "fu_icpt_base": 0.021029218933257314,
-  "fu_slope_base": 0.3946471961922337,
+  "fu_icpt_base": 0.49927218206413043,
+  "fu_slope_base": 0.0,
+  "fu_slope_base_logp": 0.43907376187984837,
   "fu_icpt_acid": 0.2,
   "fu_slope_acid": 0.75,
+  "fu_slope_acid_logp": 0.0,
   "kp_scale": 1.0,
   "kp_ap_coeff": 0.5,
   "kp_ap_logp_exp": 0.3,
@@ -16,27 +18,27 @@
   "kpuu_hba": 0.0,
   "kpuu_mw100": 0.0,
   "kpuu_pgp": -1.1777082973067996,
-  "clint_icpt": 2.6031718929503405,
+  "clint_icpt": 2.6281481005824854,
   "clint_logp": 0.0,
   "clint_tpsa": 0.0
  },
  "loo": {
-  "fu": 0.5955409041908853,
+  "fu": 0.5357828018283802,
   "kpuu": 0.2307603228605476,
   "kp": 0.4959092667132159,
-  "clint": 1.0247619099165375
+  "clint": 1.025008469871905
  },
  "train": {
-  "fu": 0.5293667439122415,
+  "fu": 0.4721214051236827,
   "kpuu": 0.1810227543649053,
   "kp": 0.38255983638253593,
-  "clint": 0.9108994753058882
+  "clint": 0.9111186400148058
  },
  "prior": {
   "fu": 0.6664771059811271,
   "kpuu": 0.36382198743911137,
   "kp": 0.38255983638253593,
-  "clint": 1.313456154871015
+  "clint": 1.2547140950932258
  },
  "n": {
   "fu": 14,
@@ -48,14 +50,16 @@
   {
    "name": "fu",
    "coefficients": {
-    "fu_icpt_base": 0.021029218933257314,
-    "fu_slope_base": 0.3946471961922337,
+    "fu_icpt_base": 0.49927218206413043,
+    "fu_slope_base": 0.0,
+    "fu_slope_base_logp": 0.43907376187984837,
     "fu_icpt_acid": 0.2,
-    "fu_slope_acid": 0.75
+    "fu_slope_acid": 0.75,
+    "fu_slope_acid_logp": 0.0
    },
    "n": 14,
-   "train_rmse": 0.5293667439122415,
-   "loo_rmse": 0.5955409041908853,
+   "train_rmse": 0.4721214051236827,
+   "loo_rmse": 0.5357828018283802,
    "loo_predictions": {},
    "observed": {
     "amphetamine [base]": 0.602,
@@ -76,9 +80,9 @@
     "acids": "only 1 measured unbound fraction in this class; the prior was kept"
    },
    "bounds": {},
-   "scale": "log10(fu/(1-fu)); bases: fu_icpt_base + fu_slope_base",
+   "scale": "log10(fu/(1-fu)); bases: fu_icpt_base + fu_slope_base_logp",
    "before_rmse": 0.6664771059811271,
-   "chosen": "bases: fu_icpt_base + fu_slope_base",
+   "chosen": "bases: fu_icpt_base + fu_slope_base_logp",
    "attempts": []
   },
   {
@@ -350,24 +354,24 @@
   {
    "name": "clint",
    "coefficients": {
-    "clint_icpt": 2.6031718929503405,
+    "clint_icpt": 2.6281481005824854,
     "clint_logp": 0.0,
     "clint_tpsa": 0.0
    },
    "n": 9,
-   "train_rmse": 0.9108994753058882,
-   "loo_rmse": 1.0247619099165375,
+   "train_rmse": 0.9111186400148058,
+   "loo_rmse": 1.025008469871905,
    "loo_predictions": {},
    "observed": {
-    "amphetamine": 1.792,
-    "caffeine": 1.313,
-    "clozapine (>=)": 3.309,
-    "cocaine (>=)": 3.267,
-    "fluoxetine": 2.136,
-    "haloperidol (>=)": 3.874,
-    "ketamine (>=)": 3.45,
-    "morphine (>=)": 2.93,
-    "sulpiride": 1.358
+    "amphetamine": 2.017,
+    "caffeine": 1.081,
+    "clozapine (>=)": 3.301,
+    "cocaine (>=)": 3.089,
+    "fluoxetine": 2.706,
+    "haloperidol (>=)": 3.94,
+    "ketamine (>=)": 3.23,
+    "morphine (>=)": 3.005,
+    "sulpiride": 1.284
    },
    "dropped": {},
    "bounds": {
@@ -378,15 +382,15 @@
     "morphine": "flow-limited: blood clearance 55 is at or above hepatic blood flow 45 mL/min/kg, so the well-stirred inversion is singular; entered as a lower bound on intrinsic clearance rather than dropped"
    },
    "scale": "log10(CLint uL/min/mg); 4 exact + 5 lower bounds; clint_icpt",
-   "before_rmse": 1.313456154871015,
+   "before_rmse": 1.2547140950932258,
    "chosen": "clint_icpt",
    "attempts": [
     {
      "terms": [
       "clint_icpt"
      ],
-     "train_rmse": 0.9109,
-     "loo_rmse": 1.0248,
+     "train_rmse": 0.9111,
+     "loo_rmse": 1.025,
      "rejected_for_sign": []
     },
     {
@@ -394,8 +398,8 @@
       "clint_icpt",
       "clint_logp"
      ],
-     "train_rmse": 0.7085,
-     "loo_rmse": 1.2782,
+     "train_rmse": 0.5751,
+     "loo_rmse": 1.1027,
      "rejected_for_sign": []
     },
     {
@@ -404,8 +408,8 @@
       "clint_logp",
       "clint_tpsa"
      ],
-     "train_rmse": 0.7085,
-     "loo_rmse": 1.7898,
+     "train_rmse": 0.5748,
+     "loo_rmse": 1.9758,
      "rejected_for_sign": []
     }
    ]

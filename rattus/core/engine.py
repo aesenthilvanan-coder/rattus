@@ -189,3 +189,62 @@ def soft_relu(x, eps: float = 1e-3):
 
 def clamp(x, lo, hi):
     return float(min(max(x, lo), hi))
+
+
+def table_over_history(engine, state: OrganismState, ctx: Context
+                       ) -> tuple[np.ndarray, dict[str, np.ndarray]]:
+    """An engine's reported table at every recorded time, not just the last one.
+
+    Every observation in the corpus states the window it was measured over,
+    and a simulation serving it deliberately runs past that window so the
+    exposure rows sharing the same run get their elimination phase.  A reader
+    that takes an engine's ``table`` out of the *final* state therefore reads
+    the organism at a time no measurement was made at, on the far side of the
+    drug's decline.  That defect was found twice -- in the dialysis reader and
+    then, a fortnight later, still sitting in the occupancy reader -- so it
+    exists here once, for any engine whose table is a function of the state
+    vector, rather than a third time in a third place.
+
+    Only numeric entries are carried.  Entries whose value is not a number in
+    every snapshot are dropped rather than returned ragged, because a reader
+    cannot take a statistic over them anyway.
+    """
+    if state.history:
+        times = np.array([h[0] for h in state.history], dtype=float)
+        rows = [h[1] for h in state.history]
+    else:
+        times = np.array([state.t], dtype=float)
+        rows = [state.y]
+    snap = OrganismState(layout=state.layout, y=state.y.copy(), t=state.t,
+                         identity=dict(state.identity),
+                         discrete=dict(state.discrete))
+    # The fast subsystem's cache belongs to the last derivative pass, which
+    # happened at the end of the run.  Leaving it in place would hand every
+    # engine the final receptor occupancies and transmitter pools for every
+    # snapshot, so a table entry computed from them -- QTc from hERG
+    # occupancy, say -- would come back as a flat line at its final value
+    # while the state vector it is supposed to describe was still moving.
+    # Cleared here so each engine recomputes from the snapshot it is given;
+    # every reader of it in this package already treats an empty cache as
+    # "work it out from the state".
+    fast, ctx.fast = ctx.fast, {}
+    out: dict[str, np.ndarray] = {}
+    dropped: set[str] = set()
+    try:
+        for i, y in enumerate(rows):
+            snap.y = np.asarray(y, dtype=float)
+            snap.t = float(times[i])
+            for k, v in engine.table(snap, ctx).items():
+                if k in dropped:
+                    continue
+                if not isinstance(v, (int, float)) or isinstance(v, bool):
+                    dropped.add(k)
+                    out.pop(k, None)
+                    continue
+                out.setdefault(k, np.empty(len(rows)))[i] = float(v)
+    finally:
+        # restored even if an engine's table raises, because the caller is
+        # mid-run and the next derivative pass would otherwise be handed an
+        # empty fast subsystem and silently recompute everything from state
+        ctx.fast = fast
+    return times, out

@@ -162,7 +162,14 @@ case — whether a molecule is carried *through* a monoamine transporter, and so
 reverses it and releases transmitter, or merely occupies it, changes the
 predicted dopamine response by roughly an order of magnitude, and it is now
 recognised from the substrate pharmacophore rather than looked up. Receptor
-efficacy has no equivalent rule yet. Whole domains must not be answered by
+efficacy has no equivalent rule yet, and the attempt is recorded rather than
+pending: the message-address hypothesis separates agonists from antagonists at
+the aminergic receptors with effect sizes around one standard deviation, and
+the two-threshold rule that follows scores 78.6 per cent compound-wise against
+a 73.8 per cent majority-class baseline, recognising 9 of 27 agonists. Eighteen
+distinct annotated agonists cannot support a classifier whatever features are
+chosen, so this item is blocked on measurements and not on work.
+`docs/VALIDATION.md` has the numbers. Whole domains must not be answered by
 analogy, and the mechanism is the only thing that gets one out of tier 3:
 nociception was excluded from scoring by name, with the planner refusing to
 schedule simulations for an endpoint no reader could score, and it left that

@@ -661,6 +661,48 @@ class ReceptorEngine(BaseEngine):
                                    + len(self.idx_a)),
         }
 
+    def drug_occupancy_trajectory(
+            self, state: OrganismState) -> tuple[np.ndarray, dict[str, np.ndarray]]:
+        """Drug occupancy at each recorded time, per site, for sites with a drug.
+
+        An occupancy observation is made at a stated interval after dosing --
+        thirty to ninety minutes, for every row in this corpus -- and the
+        simulation that serves it runs past that window so the elimination
+        phase is covered for the exposure rows sharing the same run.  Reading
+        occupancy out of the final state therefore reads it at a time no
+        measurement was made, after the concentration has fallen: over these
+        compounds the unbound brain concentration averaged across the stated
+        window is two to four times the end-of-run value, and because
+        occupancy is a saturating function of it, a final-state reading is
+        biased *downwards* on every row that is not already saturated.  That
+        is the same defect that was found in the dialysis reader, in a
+        different reader, and it has the same remedy: hand the window back to
+        the reader and let it take a statistic over it.
+
+        Occupancy here is reconstructed from each recorded state vector rather
+        than carried as its own integrated variable, which is exact: a fast
+        site is at competitive equilibrium in the concentrations that the
+        state vector holds at that instant, and a slow one is read straight
+        out of it.  Passing no context is deliberate -- the transmitter tone
+        then comes from the recorded state rather than from the fast
+        subsystem's last solution, which belongs to the end of the run.
+        """
+        if state.history:
+            times = np.array([h[0] for h in state.history], dtype=float)
+            rows = np.array([h[1] for h in state.history])
+        else:
+            times = np.array([state.t], dtype=float)
+            rows = state.y[None, :]
+        keys = [s.key for i, s in enumerate(self.sites) if self.has_drug[i]]
+        idx = np.flatnonzero(self.has_drug)
+        if not len(idx):
+            return times, {}
+        out = np.empty((rows.shape[0], len(idx)))
+        for n in range(rows.shape[0]):
+            od, _ = self.occupancies(rows[n], None)
+            out[n] = od[idx]
+        return times, {k: out[:, j] for j, k in enumerate(keys)}
+
     def occupancy_table(self, state: OrganismState, ctx: Context) -> list[dict]:
         y = state.y
         slope = self.theta(ctx)["transducer_slope"]
