@@ -1335,3 +1335,27 @@ product for fluoxetine is wrong by about fivefold -- not yet that `fu` is the
 factor at fault. Settling that needs one factor measured independently, and
 human protein binding (about 94% bound, fu about 0.06) points the other way,
 which is why no number has been changed.
+
+### The decomposition's inversion was checked, because the result rests on it
+
+`occupancy_decompose.py` recovers the implied free concentration by inverting a
+simple Langmuir, `implied = KD * occ / (1 - occ)`. The model does not use that
+equation: it solves competitive equilibrium against endogenous tone with finite
+receptor availability, `od = av * b / (1 + a + b)`. If tone or availability
+were material, the per-target term would absorb them and could not be read as
+affinity at all -- so the whole "44x affinity spread" would be an artefact.
+
+Inverting the model's own equation instead gives a correction of
+`(1 + a)(1 - od)/(av - od)`. Measured on real runs over 38 striatal and
+cortical sites with occupancy between 0.01 and 0.99, that correction has a
+median of **1.007x** and a maximum of 1.375x, and at the two targets that
+drive the result it is 1.082x (D2, dorsal striatum) and 1.059x (SERT). Eight
+per cent against a forty-fourfold spread: the inversion is not the
+explanation, and the per-target term survives as a statement about affinity.
+
+Endogenous tone is not negligible everywhere in the model -- 46 of 146 sites
+exceed 0.05 in an untreated animal, and A1R sits at 0.42 -- it is only
+negligible at the aminergic targets the occupancy corpus measures. Striatal D2
+carries just 0.0101 of endogenous occupancy, which is lower than in vivo
+estimates for dopamine at D2; that is a separate question, and the correction
+above shows it changes the occupancy arithmetic by under a tenth either way.
