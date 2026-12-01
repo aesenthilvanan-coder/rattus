@@ -567,16 +567,39 @@ Against a reference integration at `rtol=1e-11` the shipped settings are about
 `rtol`, is binding. The error control is effectively absent where the drug has
 only just begun to distribute.
 
-This is not specific to the reuse change; it is the same for both integrator
-paths, and it was invisible because nothing compared a run against a tighter
-one. It has not been fixed here: the correct `atol` for a compartment is a
-question about what amount is physically negligible for that compartment,
-which differs between a 2 g brain region and a whole-body plasma volume, and
-it should be derived from the compartment volume rather than guessed. Until
-then, early-time exposure in small compartments should be treated as
-order-of-magnitude. Whether it moves any corpus endpoint is unmeasured -- the
-relevant observations are mostly at tens of minutes, by which time the
-amounts are larger and `rtol` binds again.
+The two compartments that are actually uncontrolled are the small ones. At
+the end of a 140-minute run:
+
+| compartment | volume | amount | relative error permitted | concentration error permitted |
+|---|---|---|---|---|
+| `brain_vascular` | 0.043 mL | 2.5e-3 nmol | 40% | 23 nM |
+| `parenteral_depot` | -- | 2.6e-3 nmol | 38% | -- |
+| `brain` | 1.38 mL | 3.0e-1 nmol | 0.33% | 0.7 nM |
+| `plasma` | 7.80 mL | 3.5e-1 nmol | 0.29% | 0.1 nM |
+
+23 nM of permitted error in the brain's vascular space is large next to
+haloperidol's D2 affinity of about 1 nM, so this looked as though it ought to
+matter.
+
+**It does not, and that is the point of recording it.** The same simulation
+run with `rtol` tightened by four orders of magnitude moves no endpoint the
+scorecard reads:
+
+| quantity | shipped vs 10000x tighter |
+|---|---|
+| receptor occupancy, worst of 201 sites | 1.0e-4 (the reported rounding) |
+| `plasma_cmax_uM`, `plasma_tmax_h` | 1.2e-4 relative, 0 |
+| `brain_auc_uM_h`, `plasma_auc_uM_h` | 3.4e-5, 7.5e-5 relative |
+| every other exposure endpoint | <= 4e-4 relative |
+
+Against a corpus whose median occupancy error is 0.176, a 1e-4 solver
+difference is four orders of magnitude below the signal. The uniform `atol` is
+still wrong in principle -- it should be derived from each compartment's
+volume, since every consumer divides by volume to get a concentration, and
+`StateLayout.atol` takes one scale per block rather than per variable -- but
+fixing it would buy no accuracy, so it is a robustness item and not an
+accuracy one. It is written down here so that it is not rediscovered and
+mistaken for a lead.
 
 ## How to use the output responsibly
 
