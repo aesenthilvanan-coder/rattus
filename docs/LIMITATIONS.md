@@ -601,6 +601,57 @@ fixing it would buy no accuracy, so it is a robustness item and not an
 accuracy one. It is written down here so that it is not rediscovered and
 mistaken for a lead.
 
+## The same quantity is stored twice, and two of them disagree
+
+`fraction unbound in rat plasma` lives in two places that serve different
+roles, and nothing checks that they agree:
+
+* `reference.FU_PLASMA_REFERENCE` is handed to `derive_disposition` as a
+  **measured override**, so it is the number the simulation actually runs on;
+* the `pk.fu_plasma` rows in `data/literature/pkinetics.py` are the corpus,
+  which `calibrate.fit_fu` trains the fu *prediction* on and which the
+  scorecard scores that prediction against.
+
+Ten compounds appear in both. Eight agree to the digit. Two do not:
+
+| compound | handed to the simulation | corpus row | ratio |
+|---|---|---|---|
+| fluoxetine | 0.05 | 0.015 | 3.3x |
+| diazepam | 0.04 | 0.14 | 3.5x |
+
+Eight exact matches and two large mismatches is the signature of one table
+having been meant to mirror the other, with two entries left behind -- not of
+two independent measurements.
+
+The consequence is not cosmetic. Because the scorecard scores the *predicted*
+fu against the corpus row, while the simulation runs on the override, a
+compound can be simulated at a free fraction its own corpus row contradicts
+and no domain reports anything. Fluoxetine is simulated with 3.3x more free
+drug than its corpus row allows, and diazepam with 3.5x less.
+
+**Diazepam resolves from primary data.** Equilibrium dialysis in rat plasma
+gives about 86% bound, so fu is about 0.14, against about 98.5% bound and fu
+about 0.015 in man; rat binding of diazepam is genuinely weaker than human.
+The corpus row is right and the override is wrong, so diazepam has been
+simulated with several-fold too little free drug.
+
+**Fluoxetine does not resolve, and the direction matters.** There is no
+measured rat fu to hand: human plasma is about 94% bound (fu about 0.06), and
+the only rat-specific figure available is a predicted 0.087. Both contradict
+the corpus row of 0.015. This is deliberately left alone rather than
+corrected, because correcting it would be self-serving: the model
+over-predicts SERT occupancy for fluoxetine (0.93 against an observed 0.35),
+and adopting the corpus's lower fu would cut the free concentration 3.3x and
+remove a large part of that error. An error that disappears when you adopt
+whichever of two conflicting in-house numbers flatters the model has not been
+fixed. It needs a measured rat value from primary literature, and until there
+is one the SSRI occupancy residuals cannot be attributed to the model rather
+than to its inputs.
+
+This bears directly on the largest block of error in the scorecard: the four
+worst scored observations are SSRI SERT occupancies, and all four over-predict
+in the same direction.
+
 ## How to use the output responsibly
 
 1. Read the limiting-steps section of the report before the numbers.
