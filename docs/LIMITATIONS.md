@@ -486,6 +486,41 @@ statistic that can be taken -- it would need the engine to run the task in
 the window. They are listed here rather than quietly read as if the interval
 had been honoured.
 
+## Every simulation leaks about three and a half gigabytes, in SciPy
+
+`solve_ivp(method="LSODA")` does not release the Fortran solver's work arrays.
+Isolated from this package entirely -- three thousand calls on a 165-state
+linear decay -- resident memory rises by 0.25 MB per call, linearly, and
+`gc.collect()` does not recover it; the same loop with `method="BDF"` leaks
+nothing measurable. The arrays are `rwork` in `scipy/integrate/_ode.py`, whose
+size is dominated by the dense Jacobian term, so the cost scales as the square
+of the state count: 230 KB per call at 165 states and 4.3 MB at 728.
+
+This package calls it once per macro event, which is a few thousand times per
+run, so it is the single largest memory cost in the system:
+
+| run | states | wall | resident |
+|---|---|---|---|
+| organ, 40 min | ~450 | 8.8 s | 75 MB to 3.6 GB |
+| integrated, 12 min | 728 | 20 s | 75 MB to 3.6 GB |
+| integrated, 24 min | 728 | 34 s | stays at 3.6 GB |
+
+It plateaus rather than growing without bound inside one run, which is why
+runs complete at all, and the per-simulation process in `core.parallel` is
+what makes a sweep survivable: the leak dies with the process. **It is
+nonetheless the reason the whole corpus could not be scored in one pass
+before, and the reason a worker count above two or three is unsafe on a 16 GB
+machine.**
+
+Switching solver is not the answer: BDF on the same organ run had not finished
+in ten minutes against LSODA's 8.8 seconds, a factor of seventy or worse. The
+fix is to stop constructing a new integrator per macro event -- one
+`scipy.integrate.ode` object reused across the run, restarted after a
+mutating tick by setting LSODA's ISTATE back to one rather than by
+reallocating -- and it is the top performance item. It reaches into SciPy's
+internals, so it needs a guarded fallback to the current path and a test that
+the reused integrator gives the same trajectory.
+
 ## How to use the output responsibly
 
 1. Read the limiting-steps section of the report before the numbers.
