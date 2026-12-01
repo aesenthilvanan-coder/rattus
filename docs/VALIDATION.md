@@ -1458,3 +1458,52 @@ was running.
 every scoring fix made this session combined, and it has to be done before the
 affinity panel is touched, because the two currently cancel at D2 and
 correcting either alone will make that series worse.
+
+### How an elevenfold error survived calibration
+
+`data/disposition_fit.json` records what each piece of the disposition model
+was actually fitted and cross-validated against:
+
+| fit | n | train RMSE | **LOO RMSE** | as a fold error | outcome |
+|---|---|---|---|---|---|
+| `kpuu` | 17 | 0.181 | **0.231** | 1.7x | fitted, four terms |
+| `fu` | 14 | 0.472 | **0.536** | 3.4x | fitted, two terms |
+| `kp` (brain) | 9 | 0.383 | **0.496** | 3.1x | **prior retained** |
+| `clint` | 9 | 0.911 | **1.025** | **10.6x** | intercept only |
+
+Three things follow, and together they explain how the Cmax error went
+unnoticed for as long as the project has existed.
+
+**Nothing in the calibration sees a plasma concentration.** The targets are
+`Kp,uu`, `fu`, brain `Kp` and intrinsic clearance. Distribution volume is not
+among them, there is no `Vss` observation in the corpus, and the fifteen
+`pk.cmax_plasma` rows -- the only rows that constrain how much drug is in the
+animal -- are used by nothing. An elevenfold error in the quantity every
+exposure-driven prediction depends on was invisible to every fit.
+
+**Tissue partitioning rests on nine brain measurements**, and the fit declined
+to move: no subset generalised better than the shipped relationship, so the
+prior was kept, at a held-out error of a factor of three. A relationship that
+nine brain observations cannot improve is being asked to set partitioning in
+muscle, fat and the rest of the body, which is where distribution volume
+actually comes from, with no observation of any of them.
+
+**Intrinsic clearance has a tenfold held-out error** -- `loo_rmse` 1.025 log10
+units, from an intercept-only model, because adding `logp` improved the
+training fit (0.575) while making generalisation worse (1.103). Five of its
+nine observations are flow-limited lower bounds rather than exact values.
+Clearance sets exposure as directly as volume does, so the exposure chain has
+two unconstrained legs, not one.
+
+The honest summary is that the disposition model is well calibrated on the one
+quantity with enough data (`Kp,uu`, 1.7x held out) and essentially
+uncalibrated on the two that set plasma exposure. **Adding `pk.cmax_plasma` as
+a calibration target is the single highest-value change available**, because it
+is the only observation in the corpus that constrains distribution volume, and
+a Rodgers-Rowland partitioning model fitted without it would be no better
+tested than the present one.
+
+A check to run when the whole-corpus pass lands: if `pk.cmax_plasma` is scored
+as a magnitude endpoint, its fold error should come out near the 11.6x measured
+here. If it comes out small, the scorecard is not reading what this comparison
+read, and that discrepancy matters more than either number.
