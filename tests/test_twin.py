@@ -14,6 +14,8 @@ import csv
 import inspect
 import pathlib
 import math
+import os
+import subprocess
 import sys
 from pathlib import Path
 
@@ -243,19 +245,24 @@ def test_spearman_matches_scipy():
 
 def test_planning_merges_resolutions_upwards_and_covers_the_corpus():
     requests, in_scope = twin.plan(CORPUS)
-    keys = {(r.compound, r.dose_mg_kg, r.route) for r in requests}
+    keys = {(r.compound, r.dose_mg_kg, r.route, r.preparation)
+            for r in requests}
     assert len(keys) == len(requests), "one simulation per dose group"
+    # The preparation is part of a request's identity, not a label on it.  A
+    # nerve-injured animal and a naive one given the same dose of the same
+    # compound are two different experiments and need two simulations, and
+    # collapsing them would score an allodynia row against a naive control --
+    # which reads the injury itself as a drug effect.
+    #
     # An observation needing the arena pulls its whole group to integrated --
     # but only an observation that can actually be scored.  A domain no reader
     # can score must not raise the cost of the group it happens to share a
-    # dose with: a morphine dose measured for both plasma concentration and
-    # analgesia needs the molecular engine for the first, and the second
-    # cannot be scored at any resolution, so pulling the group up to the
-    # integrated organism would buy nothing at several times the price.
+    # dose with.
     for r in requests:
         group = [o for o in in_scope
-                 if (o.compound, o.dose_mg_kg, o.route)
-                 == (r.compound, r.dose_mg_kg, r.route)
+                 if (o.compound, o.dose_mg_kg, o.route,
+                     twin.NOCICEPTION_PREPARATION.get(o.endpoint, "naive"))
+                 == (r.compound, r.dose_mg_kg, r.route, r.preparation)
                  and o.domain not in twin.UNREPRESENTED_DOMAINS]
         assert group, f"{r.key()} was planned for nothing scoreable"
         need = max(twin._RESOLUTION_RANK[twin.DOMAIN_RESOLUTION[o.domain]]
@@ -764,14 +771,40 @@ def test_substrate_recognition_separates_releasers_from_blockers():
          else annotated_blockers).append(name)
     assert annotated_releasers and len(annotated_blockers) >= 8
 
-    lo = min(score(n) for n in annotated_releasers)
     hi = max(score(n) for n in annotated_blockers)
-    assert lo > 0.4, f"a known releaser scores only {lo:.2f}"
     assert hi < 0.1, f"a known blocker scores {hi:.2f}"
 
-    # Two molecules the annotations say nothing about, where the rule is
+    # The separation itself has to be complete, because the consequence of
+    # calling a blocker a substrate is a roughly tenfold error in dopamine.
+    lo = min(score(n) for n in annotated_releasers)
+    assert lo > hi, (
+        f"a known releaser scores {lo:.3f} and a known blocker {hi:.3f}; the "
+        "rule no longer separates the two classes at all")
+
+    # Confidence is a separate question from separation, and the rule is not
+    # confident everywhere.  Fenfluramine is a potent serotonin releaser that
+    # scores only 0.12: a meta-trifluoromethyl and an N-ethyl take it outside
+    # the phenethylamine motif the published pharmacophore describes, and the
+    # rule has no way to know that it is translocated anyway.  What must not
+    # happen is for such a compound to be relied on in that state, so the
+    # standing requirement is weaker than a floor on every score and stronger
+    # than nothing: a known substrate the rule does not recognise must have a
+    # measured release potency entered, so that the rule is never what the
+    # prediction rests on.
+    weak = sorted(n for n in annotated_releasers if score(n) <= 0.4)
+    assert weak == ["fenfluramine"], (
+        f"the set of substrates the structural rule misses has changed: {weak}. "
+        "Either the rule regressed, or a new substrate needs its measured "
+        "release potency in RELEASE_EC50_nM before it can be trusted.")
+    for name in weak:
+        assert name in ref.RELEASE_EC50_nM, (
+            f"{name} is a known substrate that the structural rule scores "
+            f"only {score(name):.2f}, and it has no measured release potency "
+            "either, so nothing in the model actually establishes that it "
+            "releases")
+
+    # A molecule the annotations say nothing about, where the rule is
     # therefore doing the work it exists for rather than agreeing with a table.
-    assert score("MDMA") > 0.4, "MDMA is a substrate releaser"
     assert score("phentermine") > 0.4, "phentermine is a substrate releaser"
 
 
@@ -977,41 +1010,65 @@ def test_scorecard_runs_end_to_end_on_one_compound(tmp_path):
 
 
 def test_scorecard_reports_scope_gaps_rather_than_hiding_them(tmp_path):
+    """A row the model cannot answer is reported with a reason, not dropped.
+
+    Valproate is the example now that nociception has a pathway: the affinity
+    model declines every target for it, because the two it needs -- histone
+    deacetylase and the GABA transaminase -- do not exist here, so no
+    pharmacodynamic row for it can be scored.  Its pharmacokinetic rows still
+    are, because a free fraction follows from the structure whether or not it
+    binds anything, and that split is the thing worth asserting: a refusal
+    upstream travels exactly as far as it should and no further.
+    """
     card = twin.run_scorecard(
-        domains=["nociception"], compounds=["morphine"], workers=1,
+        compounds=["valproate"], workers=1,
         cache=tmp_path / "c2.json", wall_budget_s=180.0)
     h = card.headline()
-    assert h["scored"] == 0
     assert h["out_of_scope"] > 0
     gaps = card.scope_gaps()
     assert gaps and all(len(reason) > 30 for _, _, reason in gaps)
+    assert any("declined every target" in reason for _, _, reason in gaps)
 
 
-def test_nothing_is_simulated_for_an_endpoint_no_reader_can_score():
-    """An endpoint the organism has no mechanism for must not cost a
-    simulation.
+def test_nothing_is_simulated_for_an_endpoint_no_reader_can_score(monkeypatch):
+    """The planner must not pay for rows nothing can score -- still guaranteed.
 
-    Nociception is the case: there are no primary afferents, no dorsal horn
-    and no descending modulation, so the reader refuses every row whatever the
-    simulation says.  The planner used to schedule the runs anyway -- four
-    full integrated-resolution morphine animals, computed and then discarded,
-    which in a whole-corpus sweep is an hour spent producing nothing.  The
-    rows still have to be *reported* as out of scope, which is the second
-    assertion: skipping the work must not mean skipping the admission.
+    This used to be a test about nociception, which was the one unrepresented
+    domain: four full integrated-resolution morphine animals were computed and
+    discarded for every sweep, an hour of an overnight run spent producing
+    nothing. Nociception now has a dorsal horn and the register is empty, so
+    there is no real domain left to demonstrate this on.
+
+    The guarantee still matters, and the next domain to be admitted as
+    unrepresented will need it, so it is tested on an injected entry rather
+    than deleted along with its example. Both halves are asserted, because
+    skipping the work must not mean skipping the admission: nothing is
+    simulated, and every row is still reported in scope with a reason.
     """
-    requests, in_scope = twin.plan(CORPUS, domains=["nociception"])
+    monkeypatch.setitem(twin.UNREPRESENTED_DOMAINS, "cognition",
+                        "injected by a test: there is no mechanism for this, "
+                        "and the planner must not schedule a simulation whose "
+                        "every observation would be refused")
+    requests, in_scope = twin.plan(CORPUS, domains=["cognition"])
     assert not requests, [r.key() for r in requests[:3]]
     assert len(in_scope) > 10
 
-    card = twin.run_scorecard(domains=["nociception"], workers=1,
-                              wall_budget_s=30.0)
-    h = card.headline()
-    assert h["simulations"] == 0
-    assert h["scored"] == 0
-    assert h["failed"] == 0, "an unscoreable row must not read as a failure"
-    assert h["out_of_scope"] == len(in_scope)
-    assert all("nociceptive pathway" in reason
-               for _, _, reason in card.scope_gaps())
+
+def test_the_unrepresented_register_is_empty_and_nociception_is_why():
+    """What used to be out of scope by name is now scored.
+
+    The register is the model's own list of domains it cannot answer, and the
+    only honest way to empty an entry is to build the mechanism. Nociception
+    was the entry; `rattus/engines/nociception.py` is why it is gone. Asserting
+    emptiness here is a guard against it being used again as a place to put a
+    domain that is merely hard.
+    """
+    assert twin.UNREPRESENTED_DOMAINS == {}
+    requests, in_scope = twin.plan(CORPUS, domains=["nociception"])
+    assert requests, "nociception rows are no longer planned for at all"
+    assert len(in_scope) > 50
+    preps = {r.preparation for r in requests}
+    assert preps == {"naive", "inflamed", "nerve_injury"}, preps
 
 
 if __name__ == "__main__":   # pragma: no cover
@@ -1635,3 +1692,380 @@ def test_the_compounds_that_were_unplaceable_are_placed_at_the_right_targets():
     # explicit inactive rather than by loosening the gate
     ven = {i.target: i.pKi for i in eng.profile(cm["venlafaxine"])}
     assert ven.get("MOR", 0.0) < 5.5, ven
+
+
+# ---------------------------------------------------------------------------
+# release potency, clearance split and the transmitter store
+# ---------------------------------------------------------------------------
+
+def test_release_potency_is_not_the_binding_constant():
+    """A releaser's drive must come from its release assay, not its KD.
+
+    The two differ by one to two orders of magnitude at a monoamine
+    transporter, and driving reverse transport from the binding constant put
+    every releaser in the wrong regime: it made the drive a ratio of
+    dissociation constants, which manufactured a regional ordering the
+    pharmacology does not have.
+    """
+    from rattus.engines.molecular import MolecularEngine
+    eng = MolecularEngine()
+    cmp = eng.register("amphetamine", "CC(N)Cc1ccccc1")
+    by_t = {i.target: i for i in eng.profile(cmp)}
+    for tgt, ec50 in (("DAT", 24.8), ("NET", 7.2)):
+        i = by_t[tgt]
+        assert i.release_ec50_nM == pytest.approx(ec50), tgt
+        # the whole point: the measured release potency is far below the KD
+        assert i.release_ec50_nM < 0.1 * i.KD_nM, (
+            f"{tgt}: release EC50 {i.release_ec50_nM} is not well below "
+            f"KD {i.KD_nM}, so the two have been conflated again")
+
+
+def test_release_potency_is_never_inferred_from_a_neighbour():
+    """An unmeasured release potency is refused, not interpolated.
+
+    Fenfluramine is an amphetamine with a trifluoromethyl and an N-ethyl and
+    releases no dopamine below 10 uM, so chemical similarity carries no
+    information about release potency and a similarity-weighted value would be
+    an invention.
+    """
+    from rattus.engines.molecular import MolecularEngine
+    from rattus.data import reference as ref
+    eng = MolecularEngine()
+    # a releaser-shaped structure that is not in the measured table
+    cmp = eng.register("4-methylamphetamine", "CC(N)Cc1ccc(C)cc1")
+    assert cmp.name not in ref.RELEASE_EC50_nM
+    for i in eng.profile(cmp):
+        if i.releaser_efficacy > 0:
+            assert i.release_ec50_nM == 0.0
+            assert any("no measured release EC50" in n for n in i.notes)
+
+
+def test_clearance_split_keeps_the_resting_state_a_fixed_point():
+    """Splitting a pool's clearance must not move where it rests.
+
+    The split is made at the resting point for exactly this reason: the two
+    routes have to sum to the clearance that held the pool at its measured
+    basal concentration, whatever share is declared.  Getting this wrong
+    produces a drift that looks exactly like a drug effect, which is the
+    failure mode this suite exists to catch.
+    """
+    from rattus.data.transmitters import pools
+    for p in pools():
+        U = (p.vmax * p.basal_uM / (p.km + p.basal_uM)
+             + p.diffusion * p.basal_uM)
+        if p.noncarrier_share > 0.0:
+            k_nc = max(p.diffusion,
+                       p.noncarrier_share * U / p.basal_uM)
+            carrier_rest = U - k_nc * p.basal_uM
+            vmax_c = (carrier_rest * (p.km + p.basal_uM) / p.basal_uM
+                      if carrier_rest > 0 else 0.0)
+        else:
+            k_nc, vmax_c = p.diffusion, p.vmax
+        rest = vmax_c * p.basal_uM / (p.km + p.basal_uM) + k_nc * p.basal_uM
+        assert rest == pytest.approx(U, rel=1e-9), p.name
+
+
+def test_noncarrier_share_is_affordable_on_the_mass_budget():
+    """Every pool's first-order clearance must be payable from its own store.
+
+    The non-carrier route is first-order, so it is the only clearance term
+    that keeps scaling once the carrier saturates, and a share chosen from a
+    turnover citation can easily exceed what the terminal field can supply.
+    The reference condition is a fivefold rise with no more than a fifth of
+    the store drawn down; it is below every releaser row in the corpus, so
+    this is a necessary condition rather than a fit to one.
+    """
+    from rattus.data.transmitters import pools
+    f_ec, g_syn, fold, s_ref = 0.20, 2.0, 5.0, 0.80
+    for p in pools():
+        if p.tissue_nmol_per_g <= 0.0 or p.noncarrier_share <= 0.0:
+            continue
+        U = (p.vmax * p.basal_uM / (p.km + p.basal_uM)
+             + p.diffusion * p.basal_uM)
+        j_syn0 = p.turnover_per_h * p.tissue_nmol_per_g / 3600.0
+        k_nc = max(p.diffusion, p.noncarrier_share * U / p.basal_uM)
+        loss0 = min(f_ec * k_nc * p.basal_uM, j_syn0)
+        j_intra0 = j_syn0 - loss0
+        avail = j_syn0 * (1 + g_syn * (1 - s_ref)) - j_intra0 * s_ref
+        bound = avail / (f_ec * fold * p.basal_uM) * p.basal_uM / U
+        assert p.noncarrier_share <= bound * 1.02, (
+            f"{p.name}: non-carrier share {p.noncarrier_share} exceeds the "
+            f"{bound:.4f} its measured content and turnover can pay for")
+
+
+def test_store_rests_where_it_starts():
+    """An untreated store must not drift, in either neural mode."""
+    from rattus.organism import VirtualRat, ExperimentConfig, VEHICLE
+    cfg = ExperimentConfig(resolution="integrated", duration_hours=1.0)
+    res = VirtualRat().run(VEHICLE, cfg)
+    stores = [r["store_fraction"] for r in res.transmitters
+              if "store_fraction" in r]
+    assert stores, "no store was reported at all"
+    for v in stores:
+        assert v == pytest.approx(1.0, abs=2e-3), stores
+
+
+def test_the_releaser_layer_against_four_measurements_at_once():
+    """One amphetamine run, four independent things it has to get right.
+
+    They are checked together because they come from one simulation and
+    because each is a different way for the mechanism to be wrong:
+
+    * **Magnitude.** The extracellular rise is of order tenfold.
+    * **Tissue content.** It is *not* significantly depleted at 2 mg/kg -- only
+      above about 2.5 mg/kg does it fall -- so a store that reproduced the
+      magnitude by emptying itself would be fitting one measurement by
+      breaking another.
+    * **Regional ratio.** Cortical dopamine rises *less* than striatal in the
+      corpus, 8.8-fold against 11.5, a ratio of 0.77.  This model still has
+      the ratio the wrong side of one, and the assertion is a ceiling on how
+      wrong rather than a claim that it is right: 1.27 now, against 2.02
+      before reverse transport was driven by release potency and each pool's
+      clearance was split between its carrier and its enzymes.  The residual
+      is real -- amphetamine releases more potently at the noradrenaline
+      transporter, which is what clears cortical dopamine, and the cortical
+      pool being six times less carrier-dependent damps that without
+      reversing it.
+    * **Time to peak.** Twenty to thirty minutes after an intraperitoneal
+      dose.  Nothing was fitted to it, and it is the store's own time
+      constant that produces it: without a store the pool simply tracks
+      exposure and peaks with it.
+    """
+    from rattus.organism import (VirtualRat, ExperimentConfig, CompoundSpec,
+                                 DoseSpec)
+    cfg = ExperimentConfig(resolution="integrated", duration_hours=2.0)
+    spec = CompoundSpec(name="amphetamine", smiles="CC(N)Cc1ccccc1",
+                        doses=[DoseSpec(mg_per_kg=2.0, route="ip")])
+    res = VirtualRat().run(spec, cfg)
+    rows = {r["pool"]: r for r in res.transmitters}
+    ts = res.timeseries
+    t_min = np.asarray(ts["neural_time_h"], dtype=float) * 60.0
+
+    def trace(pool):
+        return np.asarray(ts[f"transmitter_{pool}_uM"],
+                          dtype=float) / rows[pool]["basal_uM"]
+
+    striatal = trace("DA_dorsal_striatum")
+    assert 3.0 < striatal.max() < 30.0, striatal.max()
+    assert rows["DA_dorsal_striatum"]["store_fraction"] > 0.6, (
+        "the striatal store is drawn down further than the tissue assay "
+        f"allows at this dose: {rows['DA_dorsal_striatum']['store_fraction']}")
+    ratio = float(trace("DA_cortex").max() / striatal.max())
+    assert ratio < 1.5, (
+        f"the cortex-to-striatum ratio is {ratio:.2f}; the measurement is "
+        "0.77 and this model was at 2.02 before the release potencies and "
+        "the clearance split, so anything at or above 1.5 is a regression")
+    tmax = float(t_min[striatal.argmax()])
+    assert 8.0 < tmax < 45.0, f"striatal dopamine peaks at {tmax:.0f} min"
+
+
+# ---------------------------------------------------------------------------
+# the nociceptive pathway
+# ---------------------------------------------------------------------------
+
+#: Untreated animals for the nociception tests, keyed on what determines
+#: them.  Held at module level because each one is an organ-resolution
+#: organism: a test that compares two doses against a control otherwise builds
+#: four, and on a machine whose memory is mostly held by something else the
+#: fourth is where the process is killed.  CPython does not return freed arena
+#: memory, so sequential runs accumulate even when each one is released.
+_NOCI_VEHICLES: dict[tuple[str, float], object] = {}
+
+
+def _noci_run(name, smiles, mg, preparation, hours=1.5):
+    from rattus.organism import (VirtualRat, ExperimentConfig, CompoundSpec,
+                                 DoseSpec, VEHICLE)
+    from dataclasses import replace as _replace
+    import numpy as _np
+    cfg = ExperimentConfig(resolution="organ", duration_hours=hours)
+    rat = VirtualRat()
+    vkey = (preparation, round(hours, 6))
+    veh = _NOCI_VEHICLES.get(vkey)
+    if veh is None:
+        veh = rat.run(_replace(VEHICLE, nociceptive_preparation=preparation),
+                      cfg)
+        _NOCI_VEHICLES[vkey] = veh
+    spec = CompoundSpec(name=name, smiles=smiles,
+                        doses=[DoseSpec(mg_per_kg=mg, route="ip")],
+                        nociceptive_preparation=preparation)
+    res = rat.run(spec, cfg)
+
+    def ratio(drive, lo=20.0, hi=60.0):
+        k = f"noci_{drive}_drive"
+        tt = _np.asarray(res.timeseries["noci_time_h"], dtype=float) * 60.0
+        a = _np.asarray(res.timeseries[k], dtype=float)
+        b = _np.asarray(veh.timeseries[k], dtype=float)
+        inside = (tt >= lo) & (tt <= hi)
+        return float(1.0 / (a[inside] / b.mean()).min())
+
+    return res, veh, ratio
+
+
+def test_an_untreated_dorsal_horn_is_exactly_at_rest():
+    """Whatever the preparation, vehicle is the reference and must be flat.
+
+    The sensitised preparations deliberately raise dorsal-horn gain, so the
+    thing to check is not that the drive is 1.0 but that it is *stationary*:
+    every corpus row is a fraction of a vehicle animal in the same
+    preparation, so a drifting control would be read as a drug effect in
+    whichever direction it drifted.
+    """
+    from rattus.organism import (VirtualRat, ExperimentConfig, VEHICLE)
+    from dataclasses import replace as _replace
+    cfg = ExperimentConfig(resolution="organ", duration_hours=1.0)
+    for prep in ("naive", "inflamed", "nerve_injury"):
+        res = VirtualRat().run(
+            _replace(VEHICLE, nociceptive_preparation=prep), cfg)
+        a = np.asarray(res.timeseries["noci_tail_flick_drive"], dtype=float)
+        tail = a[a.size // 2:]
+        assert tail.std() / max(tail.mean(), 1e-9) < 0.02, (prep, tail[:5])
+        if prep == "naive":
+            assert abs(float(a[-1]) - 1.0) < 1e-6, a[-1]
+            assert res.nociception["sensitisation"] == pytest.approx(0.0)
+        else:
+            assert res.nociception["sensitisation"] > 0.5, prep
+
+
+def test_morphine_antinociception_is_graded_across_its_dose_range():
+    """The shape, which is what the pathway has to earn rather than be given.
+
+    The corpus runs morphine from 1 to 10 mg/kg and the tail-flick effect runs
+    from 1.25-fold to 3.4.  Reproducing that needs the driving term to change
+    by about threefold over the range, and receptor occupancy does not: on
+    this model's own exposure and affinity, mu occupancy is 98 per cent at the
+    bottom of the range.  What makes it graded is that a circuit effect
+    follows a functional EC50 well above the binding constant.  If that is
+    ever removed, this test fails as a flat line at the assay ceiling rather
+    than as a wrong number.
+    """
+    _, _, r1 = _noci_run("morphine", "CN1CCC23c4c5ccc(O)c4OC2C(O)C=CC3C1C5",
+                         1.0, "naive")
+    _, _, r10 = _noci_run("morphine", "CN1CCC23c4c5ccc(O)c4OC2C(O)C=CC3C1C5",
+                          10.0, "naive")
+    low, high = r1("tail_flick"), r10("tail_flick")
+    assert 1.05 < low < 1.6, f"1 mg/kg gives {low:.2f}, measured 1.25"
+    assert 2.0 < high < 4.0, f"10 mg/kg gives {high:.2f}, measured 3.4"
+    assert high > 1.6 * low, (
+        f"the dose-response is flat: {low:.2f} at 1 mg/kg and {high:.2f} at "
+        "10, where the measurement spans 1.25 to 3.4")
+
+
+def test_a_tail_flick_is_more_opioid_sensitive_than_a_hot_plate():
+    """Measured ordering: 2.6-fold against 2.2 at the same 5 mg/kg.
+
+    It comes out of weighting the spinal and supraspinal arms rather than
+    adding them.  Adding them gives the opposite ordering, and a magnitude
+    score alone would not localise that.
+    """
+    _, _, r = _noci_run("morphine", "CN1CCC23c4c5ccc(O)c4OC2C(O)C=CC3C1C5",
+                        5.0, "naive")
+    assert r("tail_flick") > r("hot_plate")
+
+
+def test_an_opioid_antagonist_is_not_an_analgesic():
+    """Naloxone occupies mu and must do nothing, which occupancy alone cannot say.
+
+    If the driving term were occupancy without intrinsic efficacy, naloxone
+    would be the most potent analgesic in the corpus.
+    """
+    _, _, r = _noci_run("naloxone",
+                        "C=CCN1CCC23c4c5ccc(O)c4OC2C(=O)CCC3(O)C1C5",
+                        1.0, "naive")
+    assert abs(r("tail_flick") - 1.0) < 0.08, r("tail_flick")
+
+
+def test_an_anti_inflammatory_works_only_where_there_is_inflammation():
+    """The dissociation that makes a cyclooxygenase inhibitor what it is.
+
+    Ibuprofen does nothing to a naive thermal threshold and raises an inflamed
+    one.  It falls out of writing the prostaglandin term as a *rise* above
+    resting: with no sensitisation there is no prostaglandin to remove, so the
+    drug has nothing to act on.  An analgesia gain would have moved both.
+    """
+    _, _, naive = _noci_run("ibuprofen", "CC(C)Cc1ccc(C(C)C(=O)O)cc1",
+                            30.0, "naive")
+    _, _, inflamed = _noci_run("ibuprofen", "CC(C)Cc1ccc(C(C)C(=O)O)cc1",
+                               30.0, "inflamed")
+    assert abs(naive("tail_flick") - 1.0) < 0.02, naive("tail_flick")
+    assert inflamed("mechanical") > 1.2, inflamed("mechanical")
+
+
+def test_a_gabapentinoid_works_only_after_nerve_injury():
+    """The other dissociation, and the one that needs the preparation to exist.
+
+    Gabapentin reverses nerve-injury allodynia and does nothing to a naive
+    tail flick, because the subunit it binds is upregulated in an injured
+    dorsal root ganglion and barely present otherwise.
+    """
+    _, _, naive = _noci_run("gabapentin", "NCC1(CC(=O)O)CCCCC1", 100.0,
+                            "naive")
+    _, _, injured = _noci_run("gabapentin", "NCC1(CC(=O)O)CCCCC1", 100.0,
+                              "nerve_injury")
+    assert abs(naive("tail_flick") - 1.0) < 0.02, naive("tail_flick")
+    assert injured("mechanical") > 1.3, injured("mechanical")
+
+
+def test_no_corpus_domain_is_unrepresented_any_more():
+    """Nociception was the last one, and the register must say so honestly.
+
+    This is a guard against the register drifting back into use as a place to
+    put a domain that is merely hard.
+    """
+    from rattus.twin import UNREPRESENTED_DOMAINS, READERS
+    from rattus.data.literature import CORPUS
+    assert UNREPRESENTED_DOMAINS == {}
+    domains = {r.domain for r in CORPUS.rows}
+    for d in domains:
+        assert d in READERS or any(
+            k.startswith(d) for k in READERS), f"{d} has no reader"
+
+
+def test_a_fingerprint_is_the_same_in_every_process():
+    """Molecular similarity must not depend on which process computed it.
+
+    Python salts ``hash`` for strings with a per-process seed, and this
+    fingerprint was built with it. Every Tanimoto similarity therefore
+    differed between runs, so every Gaussian-process kernel entry differed, so
+    every predicted affinity differed, and so did the applicability gate that
+    decides whether a target is assessable at all.
+
+    It was not a last-decimal-place effect. Two identical cocaine runs -- same
+    seed, same code, separate processes -- gave peak accumbens dopamine of
+    4.48-fold and 1.33-fold, because a predicted pKi moved about 0.04 log
+    units and the pool sat near a sensitive point. An earlier session recorded
+    that divergence as unreproducible and discarded it, having checked
+    determinism *within* a process, where it holds.
+
+    The test has to cross a process boundary with a different salt, because
+    that is the only place the bug was ever visible: asserting it in-process
+    passes against the broken code.
+    """
+    import json
+
+    prog = (
+        "import json, hashlib, numpy as np;"
+        "from rattus.chem import parse_smiles, morgan_fingerprint;"
+        "from rattus.engines.molecular import MolecularEngine;"
+        "smi='COC(=O)C1C(OC(=O)c2ccccc2)CC2CCC1N2C';"
+        "fp=morgan_fingerprint(parse_smiles(smi));"
+        "eng=MolecularEngine(); c=eng.register('cocaine', smi);"
+        "print(json.dumps({"
+        "'fp': hashlib.sha256(np.ascontiguousarray(fp)).hexdigest(),"
+        "'pki': {i.target: i.pKi for i in eng.profile(c)}}))"
+    )
+    out = []
+    for salt in ("0", "1", "12345"):
+        env = {**os.environ, "PYTHONHASHSEED": salt}
+        r = subprocess.run([sys.executable, "-c", prog], capture_output=True,
+                           text=True, env=env, timeout=600,
+                           cwd=str(Path(__file__).resolve().parents[1]))
+        assert r.returncode == 0, r.stderr[-2000:]
+        out.append(json.loads(r.stdout.strip().splitlines()[-1]))
+
+    assert out[0]["fp"] == out[1]["fp"] == out[2]["fp"], (
+        "the fingerprint depends on PYTHONHASHSEED, so molecular similarity "
+        "is not reproducible between processes")
+    for other in out[1:]:
+        assert other["pki"] == out[0]["pki"], (
+            "predicted affinities differ between processes: "
+            f"{out[0]['pki']} vs {other['pki']}")

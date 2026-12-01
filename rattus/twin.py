@@ -36,7 +36,7 @@ import json
 import math
 import time
 from collections import Counter, defaultdict
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable, Iterable, Sequence
 
@@ -79,7 +79,13 @@ DOMAIN_RESOLUTION = {
     "behaviour": "integrated",
     "motor": "integrated",
     "cognition": "integrated",
-    "nociception": "integrated",
+    # Organ resolution, not integrated: the dorsal horn needs the
+    # receptor populations and the spinal transmitter tone, and nothing
+    # from the arena, the limb model or the ethogram.  Sixty-seven rows
+    # at integrated resolution would make this the most expensive
+    # domain in the corpus to score, and would pay for a behavioural
+    # simulation no analgesia reader looks at.
+    "nociception": "organ",
 }
 
 _RESOLUTION_RANK = {"molecular": 0, "cellular": 1, "organ": 2, "integrated": 3}
@@ -537,19 +543,132 @@ def read_cognition(t, v, obs):
 #: organism has no mechanism for, so no simulation of it can produce them.
 #: Naming them here rather than only raising inside the reader has a practical
 #: effect -- the planner does not schedule simulations whose every observation
-#: is unscoreable.  Before that, scoring the corpus's 67 nociception rows ran
-#: four full integrated-resolution morphine simulations and then discarded all
-#: of them, which is an hour of an overnight sweep spent computing nothing.
-UNREPRESENTED_DOMAINS: dict[str, str] = {
-    "nociception": (
-        "the model has no nociceptive pathway: no primary afferents, no dorsal "
-        "horn and no descending modulation, so no analgesia endpoint can be "
-        "derived from it"),
+#: is unscoreable.
+#:
+#: Nociception was the only entry and is no longer one.  The organism now has
+#: a dorsal horn, so its sixty-seven analgesia rows are scored rather than
+#: refused, and what used to be written here is in `rattus/engines/nociception.py`
+#: instead.
+UNREPRESENTED_DOMAINS: dict[str, str] = {}
+
+
+#: Which preparation each nociception endpoint is measured in.  The
+#: preparation is part of the measurement and not a detail of it: a
+#: gabapentinoid does nothing to a naive tail flick and reverses nerve-injury
+#: allodynia, and a cyclooxygenase inhibitor does nothing to a naive threshold
+#: and raises an inflamed one, so scoring either against the wrong preparation
+#: would be scoring a different experiment.
+#:
+#: A vehicle animal is run in the same preparation as its treated counterpart,
+#: because the corpus reports these as a fraction of vehicle and in an
+#: allodynia study the vehicle animal is nerve-injured too.
+NOCICEPTION_PREPARATION: dict[str, str] = {
+    "nociception.tail_flick_latency": "naive",
+    "nociception.hot_plate_latency": "naive",
+    "nociception.von_frey_threshold": "naive",
+    "nociception.von_frey_threshold_inflamed": "inflamed",
+    "nociception.formalin_phase1": "inflamed",
+    "nociception.formalin_phase2": "inflamed",
+    "nociception.mechanical_allodynia_snl": "nerve_injury",
+}
+
+#: Which drive each endpoint reads, and whether the measured quantity rises or
+#: falls when the dorsal horn is inhibited.
+#:
+#: The sign is the part worth stating.  A latency and a withdrawal threshold
+#: both go *up* under an analgesic, so they vary inversely with dorsal-horn
+#: output.  Formalin phases are counts of pain behaviour and go *down*, so they
+#: vary with it directly.  Getting that backwards would make every analgesic in
+#: the corpus score as a hyperalgesic on eight rows and nothing in the
+#: magnitude would reveal it.
+_NOCI_READ: dict[str, tuple[str, bool]] = {
+    "nociception.tail_flick_latency": ("tail_flick", True),
+    "nociception.hot_plate_latency": ("hot_plate", True),
+    "nociception.von_frey_threshold": ("mechanical", True),
+    "nociception.von_frey_threshold_inflamed": ("mechanical", True),
+    "nociception.mechanical_allodynia_snl": ("mechanical", True),
+    "nociception.formalin_phase1": ("mechanical", False),
+    "nociception.formalin_phase2": ("mechanical", False),
+}
+
+
+#: What each assay's cut-off allows the reported ratio to reach.
+#:
+#: These are properties of the apparatus.  A radiant-heat tail flick with a
+#: ten-second cut-off on a baseline near three seconds cannot report more than
+#: about 3.4; a 52-degree hot plate cut off at sixty seconds on a baseline near
+#: twenty cannot report more than about 3.0; a von Frey series runs out of
+#: filaments.  The corpus's own maxima sit exactly at these values, which is
+#: what censoring looks like.
+NOCICEPTION_ASSAY_CEILING: dict[str, float] = {
+    "nociception.tail_flick_latency": 3.4,
+    "nociception.hot_plate_latency": 3.0,
+    "nociception.von_frey_threshold": 4.0,
+    "nociception.von_frey_threshold_inflamed": 4.0,
+    "nociception.mechanical_allodynia_snl": 4.0,
 }
 
 
 def read_nociception(t, v, obs):
-    raise OutOfScope(UNREPRESENTED_DOMAINS["nociception"])
+    """Latency, threshold or pain behaviour, as a fraction of vehicle.
+
+    Read over the window the row states, like every other trajectory endpoint
+    here, and for the same reason: an analgesic's effect peaks and then wanes,
+    and the value at the end of the run is a different quantity from the one
+    the paper reports.
+
+    A latency is inversely proportional to dorsal-horn output, which is what
+    `latency_exponent` being one means: a reflex fires when an integrator
+    crosses a threshold, so for a constant stimulus the time to cross goes as
+    the reciprocal of the rate.
+    """
+    spec = _NOCI_READ.get(obs.endpoint)
+    if spec is None:
+        raise OutOfScope(
+            f"{obs.endpoint} is a nociception endpoint this model has no "
+            "readout for")
+    drive, inverse = spec
+    key = f"noci_{drive}_drive"
+    ceiling = NOCICEPTION_ASSAY_CEILING.get(obs.endpoint)
+    t_ts = getattr(t, "timeseries", None) or {}
+    v_ts = getattr(v, "timeseries", None) or {}
+    tt = np.asarray(t_ts.get("noci_time_h", []), dtype=float)
+    ct = np.asarray(t_ts.get(key, []), dtype=float)
+    cv = np.asarray(v_ts.get(key, []), dtype=float)
+    if tt.size == 0 or ct.size != tt.size or cv.size == 0:
+        raise OutOfScope(
+            "no recorded dorsal-horn trajectory, so the observation's window "
+            "cannot be honoured")
+    base = float(cv.mean())
+    if base <= 0:
+        raise OutOfScope("the vehicle animal's dorsal-horn drive is zero")
+
+    lo, hi = obs.window_min
+    minutes = tt * 60.0
+    inside = (minutes >= lo - 1e-9) & (minutes <= hi + 1e-9)
+    if not inside.any():
+        raise OutOfScope(
+            f"the simulation covers {minutes[-1]:.0f} min and the "
+            f"observation's window is {lo:.0f}-{hi:.0f} min")
+    ratio = ct[inside] / base
+    # peak effect over the window, which is what an analgesia time course is
+    # reported at; for an inverse endpoint the peak effect is the trough of
+    # the drive
+    eff = float(ratio.min()) if inverse else float(ratio.max())
+    if inverse:
+        if eff <= 0:
+            raise OutOfScope("dorsal-horn drive reached zero, so a latency "
+                             "ratio is unbounded rather than large")
+        ratio = eff ** -1.0
+        # The cut-off is the assay's, not the animal's, and it belongs here
+        # rather than in the engine for that reason.  A tail-flick study stops
+        # the lamp at ten seconds to avoid burning the rat, so a drug that
+        # would have produced a thirty-second latency is recorded at ten, and
+        # every value in the corpus is censored at that ceiling.  Comparing an
+        # uncensored prediction with a censored observation would score the
+        # ceiling as a model error.
+        return min(ratio, ceiling) if ceiling else ratio
+    return eff
 
 
 READERS: dict[str, Reader] = {
@@ -612,10 +731,14 @@ class RunRequest:
     route: str
     resolution: str
     hours: float
+    #: which nociceptive preparation the animal is in; "naive" for everything
+    #: outside the analgesia domain, and part of the cache key because two
+    #: preparations are two different experiments
+    preparation: str = "naive"
 
     def key(self) -> str:
         return (f"{self.compound}|{self.dose_mg_kg:g}|{self.route}|"
-                f"{self.resolution}|{self.hours:g}")
+                f"{self.resolution}|{self.hours:g}|{self.preparation}")
 
 
 def plan(corpus: Corpus, *, domains: Sequence[str] | None = None,
@@ -629,7 +752,7 @@ def plan(corpus: Corpus, *, domains: Sequence[str] | None = None,
     an observation needing the arena pulls the whole group to integrated
     resolution rather than causing a second run.
     """
-    wanted: dict[tuple[str, float, str], dict[str, float]] = {}
+    wanted: dict[tuple[str, float, str, str], dict[str, float]] = {}
     scope: list[InVivoObs] = []
     for obs in corpus:
         if obs.compound == "vehicle":
@@ -647,7 +770,8 @@ def plan(corpus: Corpus, *, domains: Sequence[str] | None = None,
             continue
         res = DOMAIN_RESOLUTION.get(obs.domain, "integrated")
         hours = min(max(0.5, (obs.window_min[1] + 20.0) / 60.0), max_hours)
-        k = (obs.compound, obs.dose_mg_kg, obs.route)
+        prep = NOCICEPTION_PREPARATION.get(obs.endpoint, "naive")
+        k = (obs.compound, obs.dose_mg_kg, obs.route, prep)
         cur = wanted.setdefault(k, {"rank": -1, "hours": 0.0})
         if _RESOLUTION_RANK[res] > cur["rank"]:
             cur["rank"] = _RESOLUTION_RANK[res]
@@ -655,8 +779,8 @@ def plan(corpus: Corpus, *, domains: Sequence[str] | None = None,
         scope.append(obs)
     inv = {v: k for k, v in _RESOLUTION_RANK.items()}
     requests = [
-        RunRequest(c, d, r, inv[int(spec["rank"])], float(spec["hours"]))
-        for (c, d, r), spec in sorted(wanted.items())
+        RunRequest(c, d, r, inv[int(spec["rank"])], float(spec["hours"]), p)
+        for (c, d, r, p), spec in sorted(wanted.items())
     ]
     return requests, scope
 
@@ -692,10 +816,12 @@ def simulate(req: RunRequest, *, wall_budget_s: float = 300.0,
         name=req.compound,
         smiles=STRUCTURES[req.compound],
         doses=[DoseSpec(mg_per_kg=req.dose_mg_kg, route=req.route)],
+        nociceptive_preparation=req.preparation,
     )
     t0 = time.perf_counter()
     treated = rat.run(spec, cfg)
-    vehicle = _vehicle(req.resolution, req.hours, wall_budget_s, individual)
+    vehicle = _vehicle(req.resolution, req.hours, wall_budget_s, individual,
+                       req.preparation)
     return {
         "request": asdict(req),
         "treated": treated,
@@ -717,13 +843,25 @@ _VEHICLE_RUNS: dict[tuple[str, float, float], SimulationResult] = {}  # see abov
 
 
 def _vehicle(resolution: str, hours: float, wall_budget_s: float,
-             individual: Individual | None) -> SimulationResult:
+             individual: Individual | None,
+             preparation: str = "naive") -> SimulationResult:
+    """The untreated control, in the same preparation as its treated animal.
+
+    The preparation is part of the key because it is part of the experiment.
+    In an allodynia study the control animal is nerve-injured and given
+    vehicle, so its withdrawal threshold is already low; scoring a treated
+    nerve-injured animal against a naive control would read the injury itself
+    as a drug effect, in the direction that makes every analgesic look
+    stronger than it is.
+    """
     who = repr(sorted((individual.as_dict() if individual else {}).items()))
-    key = (f"{resolution}|{who}", round(hours, 6), round(wall_budget_s, 3))
+    key = (f"{resolution}|{who}|{preparation}", round(hours, 6),
+           round(wall_budget_s, 3))
     cached = _VEHICLE_RUNS.get(key)
     if cached is None:
+        spec = replace(VEHICLE, nociceptive_preparation=preparation)
         cached = VirtualRat(individual).run(
-            VEHICLE, _config(resolution, hours, wall_budget_s=wall_budget_s))
+            spec, _config(resolution, hours, wall_budget_s=wall_budget_s))
         _VEHICLE_RUNS[key] = cached
     return cached
 
@@ -738,8 +876,8 @@ def _vehicle_worker(args) -> dict[str, Any]:
     of a sweep -- so the parent runs this once and hands the result to each
     treated run.
     """
-    resolution, hours, wall = args
-    return _compress_part(_vehicle(resolution, hours, wall, None))
+    resolution, hours, wall, preparation = args
+    return _compress_part(_vehicle(resolution, hours, wall, None, preparation))
 
 
 def _simulate_worker(args) -> dict[str, Any]:
@@ -762,6 +900,7 @@ def _simulate_worker(args) -> dict[str, Any]:
         name=req.compound,
         smiles=STRUCTURES[req.compound],
         doses=[DoseSpec(mg_per_kg=req.dose_mg_kg, route=req.route)],
+        nociceptive_preparation=req.preparation,
     )
     t0 = time.perf_counter()
     treated = rat.run(spec, cfg)
@@ -798,10 +937,14 @@ def _compress_part(res: SimulationResult) -> dict[str, Any]:
         # a stated window, and a single end-of-run value cannot answer them.
         # Eleven pools at the recording rate is a few hundred floats, which is
         # nothing beside the arrays this discards.
+        "nociception": res.nociception,
         "timeseries": {k: res.timeseries.get(k)
                        for k in ("time_h", "plasma_uM", "brain_uM",
-                                 "neural_time_h")
+                                 "neural_time_h", "noci_time_h",
+                                 "noci_sensitisation")
                        if k in res.timeseries}
+        | {k: v for k, v in res.timeseries.items()
+           if k.startswith("noci_") and k.endswith("_drive")}
         | {k: v for k, v in res.timeseries.items()
            if k.startswith("transmitter_")},
     }
@@ -1181,12 +1324,13 @@ def run_scorecard(
         # the parent runs it here and hands it to each treated run.  A vehicle
         # that fails is not fatal: those requests fall back to running their
         # own, which is slower but still correct.
-        configs = sorted({(r.resolution, round(r.hours, 6)) for r in todo})
+        configs = sorted({(r.resolution, round(r.hours, 6), r.preparation)
+                          for r in todo})
         say(f"vehicle runs: {len(configs)}")
         vehicles, veh_failed = run_tasks(
             _vehicle_worker,
-            [(f"{res}|{hrs}", (res, hrs, wall_budget_s))
-             for res, hrs in configs],
+            [(f"{res}|{hrs}|{prep}", (res, hrs, wall_budget_s, prep))
+             for res, hrs, prep in configs],
             workers=min(workers, len(configs)),
             task_timeout_s=wall_budget_s * 2.0,
         )
@@ -1198,7 +1342,8 @@ def run_scorecard(
             _simulate_worker,
             [(r.key(),
               (r, wall_budget_s,
-               vehicles.get(f"{r.resolution}|{round(r.hours, 6)}")))
+               vehicles.get(
+                   f"{r.resolution}|{round(r.hours, 6)}|{r.preparation}")))
              for r in todo],
             workers=workers,
             # one task is a treated run *and* its matched vehicle, so the

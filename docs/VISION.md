@@ -162,11 +162,15 @@ case — whether a molecule is carried *through* a monoamine transporter, and so
 reverses it and releases transmitter, or merely occupies it, changes the
 predicted dopamine response by roughly an order of magnitude, and it is now
 recognised from the substrate pharmacophore rather than looked up. Receptor
-efficacy has no equivalent rule yet. Whole domains have no mechanism at all
-and must not be answered
-by analogy — nociception is currently excluded from scoring by name, and the
-planner refuses to schedule simulations for an endpoint no reader can score,
-rather than producing a number for it. Immune, metabolic and endocrine
+efficacy has no equivalent rule yet. Whole domains must not be answered by
+analogy, and the mechanism is the only thing that gets one out of tier 3:
+nociception was excluded from scoring by name, with the planner refusing to
+schedule simulations for an endpoint no reader could score, and it left that
+tier when a dorsal horn was built — not when the wording was softened. The
+register of unrepresented domains is empty for the first time, which is a
+statement about this list being short and shrinking rather than a claim that
+the pathway is good; what it is worth is in `docs/VALIDATION.md`, including
+the two gains in it that are fitted. Immune, metabolic and endocrine
 reconstruction is present but shallow relative to the neural and
 pharmacokinetic subsystems. The cell-level wiring of the circuit is a
 constrained reduction, not a connectome. Development, ageing, the microbiome,

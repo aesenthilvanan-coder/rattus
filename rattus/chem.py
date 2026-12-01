@@ -20,6 +20,7 @@ residual error rather than assuming they are exact.
 
 from __future__ import annotations
 
+import hashlib
 import math
 import re
 from dataclasses import dataclass, field
@@ -1133,6 +1134,37 @@ def monoamine_substrate_score(mol: Molecule, desc: Descriptors) -> float:
 FP_BITS = 2048
 
 
+def stable_hash32(value: object) -> int:
+    """A 32-bit hash of a structure that is the same in every process.
+
+    Python's built-in ``hash`` is salted per process for ``str`` and ``bytes``,
+    which is a security feature and a correctness disaster for anything whose
+    output has to be reproducible.  Using it to build a molecular fingerprint
+    made this model's predictions depend on which process computed them: the
+    fingerprint bits differed between runs, so every Tanimoto similarity
+    differed, so every Gaussian-process kernel entry differed, so every
+    predicted affinity differed, and so did the applicability gate that
+    decides whether a target is assessable at all.
+
+    The effect was not in the last decimal place.  Two identical cocaine runs,
+    same seed, same code, gave peak accumbens dopamine of 4.48-fold and
+    1.33-fold, because a predicted pKi moved by about 0.04 log units and the
+    pool sat near a sensitive point.  An earlier session recorded that
+    divergence as unreproducible and discarded it, having tested determinism
+    *within* a process -- where it holds -- rather than across processes,
+    where the salt changes.
+
+    A model intended to stand in for an animal experiment cannot give a
+    different answer each time it is asked, so this is a correctness fix
+    rather than a tidying one.  ``blake2b`` is used rather than ``repr`` plus
+    ``zlib.crc32`` because it is stable across Python versions as well as
+    across processes.
+    """
+    return int.from_bytes(
+        hashlib.blake2b(repr(value).encode("utf-8"), digest_size=4).digest(),
+        "big")
+
+
 def morgan_fingerprint(mol: Molecule, radius: int = 2, bits: int = FP_BITS) -> np.ndarray:
     """Hashed circular fingerprint (ECFP-style) as a uint8 bit vector."""
     types = atom_types(mol)
@@ -1140,7 +1172,7 @@ def morgan_fingerprint(mol: Molecule, radius: int = 2, bits: int = FP_BITS) -> n
     for a, t in zip(mol.atoms, types):
         inv = (a.symbol, mol.degree(a.idx), a.total_h, a.charge, a.aromatic,
                a.in_ring, t)
-        ids.append(hash(inv) & 0xFFFFFFFF)
+        ids.append(stable_hash32(inv))
     fp = np.zeros(bits, dtype=np.uint8)
     for i in ids:
         fp[i % bits] = 1
@@ -1149,7 +1181,7 @@ def morgan_fingerprint(mol: Molecule, radius: int = 2, bits: int = FP_BITS) -> n
         nxt = []
         for a in mol.atoms:
             env = sorted((int(bd.order * 2), cur[v]) for v, bd in mol.adj[a.idx])
-            h = hash((cur[a.idx], tuple(env))) & 0xFFFFFFFF
+            h = stable_hash32((cur[a.idx], tuple(env)))
             nxt.append(h)
             fp[h % bits] = 1
         cur = nxt

@@ -63,7 +63,7 @@ python scripts/run_suite.py                     # same suite, bounded memory
 The suite used to be killed by the out-of-memory killer, at a different test
 each time. The cause was not a leak: `solve_ivp` was called with neither
 `t_eval` nor `dense_output`, so SciPy returned every internal step it took, and
-at 717 states a stiff interval produced a transient of several gigabytes --
+at 728 states a stiff interval produced a transient of several gigabytes --
 when the only thing ever read from it was the final column. The heaviest test
 now peaks at under 100 MB. `RATTUS_TEST_RSS=1 python -m pytest tests -q -s`
 prints resident size after every test if you want to watch it.
@@ -90,7 +90,7 @@ print(render(nx001, contrast_obj=contrast(nx001, vehicle)))
 | Subsystem | Module | Substance |
 |---|---|---|
 | Chemistry | `chem.py` | SMILES parser (bracket atoms, charges, ring closures, aromaticity), implicit-H valence model, ring perception, Crippen-style logP, Ertl TPSA (1.05 Å² mean error against published values), basic/acidic pKa centres, Morgan fingerprints |
-| R02 Molecular | `engines/molecular.py` | Gaussian-process affinity regression over **52 targets** on a Tanimoto + descriptor kernel, with predictive variance; **inactivity prior mean** so unfamiliar chemistry decays to "no interaction" rather than to the mean of known actives; applicability-domain gate; Black-Leff efficacy inferred from annotated neighbours, refused below a similarity floor. Channel ligands are separated into potentiators, pore blockers and silent site antagonists, so a benzodiazepine and a channel blocker at the same receptor move excitability in opposite directions |
+| R02 Molecular | `engines/molecular.py` | Gaussian-process affinity regression over **56 targets** on a Tanimoto + descriptor kernel, with predictive variance; **inactivity prior mean** so unfamiliar chemistry decays to "no interaction" rather than to the mean of known actives; applicability-domain gate; Black-Leff efficacy inferred from annotated neighbours, refused below a similarity floor. Channel ligands are separated into potentiators, pore blockers and silent site antagonists, so a benzodiazepine and a channel blocker at the same receptor move excitability in opposite directions |
 | R13 Pharmacokinetics | `engines/pharmacokinetics.py` | 9-tissue PBPK on measured rat anatomy, Poulin-Theil partitioning, well-stirred hepatic extraction, fu·GFR renal clearance, **permeability-limited brain with asymmetric unbound influx/efflux** so Kp,uu means something, metabolite compartment. Amounts not concentrations, so mass balance is an exact checkable invariant |
 | R02/R03 Receptor | `engines/receptor.py` | Occupancy integrated from kon/koff against unbound local concentration in competition with endogenous agonist; operational (Black-Leff) transduction with constitutive activity; desensitisation; quasi-steady-state reduction for ligands with sub-0.5 s residence |
 | R03 Cellular | `engines/cellular.py` | **64 populations**, central and peripheral, each declared by the targets it expresses with G-protein coupling *derived* from the target table rather than retyped. cAMP solved in closed form from Gs/Gi-modulated cyclase against PDE, cooperative PKA, DARPP-32 Thr34 with calcineurin opposition and PP1 feedback, slow Ca pool from Gq, ionotropic modulation with per-channel excitatory/inhibitory polarity |
@@ -99,6 +99,7 @@ print(render(nx001, contrast_obj=contrast(nx001, vehicle)))
 | R05/R06 Systemic | `engines/systemic.py` | Closed baroreflex loop, alpha-1 vasomotor tone, core temperature from metabolic, inflammatory and receptor terms, respiration, rate-corrected QT from hERG occupancy |
 | R05 Endocrine | `engines/endocrine.py` | Four axes with their loops closed: hypothalamic-pituitary-adrenal with feedback at two levels; **prolactin under tonic pituitary D2 inhibition**, the most consistently measurable peripheral effect of a D2 antagonist in a rat; glucose-insulin-glucagon against locomotor demand and adrenergic tone; thyroid, whose day-long time constants mean the axis *cannot* move in an acute study |
 | Immune | `engines/immune.py` | A second, non-pharmacological intervention class. Endotoxin challenge drives TNF, IL-1β, IL-6 and IL-10 with glucocorticoid and beta-2 suppression, prostaglandin-driven fever through the temperature *set point*, IDO-mediated serotonin depletion, and microglial suppression of dopamine release |
+| R13 Nociception | `engines/nociception.py` | Primary afferent drive into a dorsal horn with prostaglandin-dependent peripheral sensitisation, NMDA-dependent wind-up, segmental opioid, kappa, delta and cannabinoid inhibition, descending noradrenergic and serotonergic inhibition read from the spinal transmitter pools themselves, and alpha-2-delta-dependent reduction of evoked transmission. The **preparation** — naive, inflamed or nerve-injured — is part of the simulation, because the dissociations are the content of the domain: a cyclooxygenase inhibitor does nothing to a naive threshold and raises an inflamed one; a gabapentinoid does nothing to a naive tail flick and reverses nerve-injury allodynia. Separate spinal and supraspinally-weighted readouts, so a tail flick and a hot plate are different assays |
 | R10 Biomechanics | `engines/biomechanics.py` | Two-link sagittal hindlimb with real inertia matrix, Coriolis and gravity terms, antagonist drive and co-contraction; **self-calibrating**: integrates the limb across a drive grid at startup and fits the reduced stride model to its own mechanics |
 | R11/R09 World and senses | `engines/environment.py` | Open-field arena with hard walls, objects that habituate, food and water; state-dependent visual, tactile, olfactory, interoceptive and nociceptive transduction |
 | R08 Cognition and behaviour | `engines/behaviour.py` | Value map updated by dopamine-gated prediction error, novelty habituation, softmax action selection with dopamine-dependent temperature; **19-state** continuous-time ethogram whose every rate is a function of internal state. Several states exist to separate mechanisms: head twitches track cortical 5-HT2A activation, yawning tracks D3, tremor tracks cholinergic excess, freezing tracks amygdalar output, wet-dog shakes track 5-HT2A *and* opioid withdrawal, huddling tracks inflammatory signalling |
@@ -112,18 +113,24 @@ Counted from the code, not claimed:
 
 | | |
 |---|---|
-| molecular targets declared, all with fitted models | **52** |
-| reference ligands / affinity measurements | **148 / 489** |
-| functional efficacy annotations | **416** |
-| receptor populations (target x anatomical site) | **515** across **38 sites** |
+| molecular targets declared, all with fitted models | **56** |
+| reference ligands / affinity measurements | **176 / 533** |
+| functional efficacy annotations | **441** |
+| receptor populations (target x anatomical site) | **553** across **38 sites** |
 | cell populations, with derived G-protein wiring | **64**, **615** receptor links |
 | firing-rate circuit nodes / signed projections | **51 / 128** |
-| dynamic extracellular transmitter pools | **11** |
+| dynamic extracellular transmitter pools | **11**, each with a measured tissue store |
 | modelled genes / gene-population pairs | **32 / 86** |
 | behavioural states in the ethogram | **19** |
-| engines assembled at integrated resolution | **13** |
-| state variables, integrated resolution | **717** |
-| provenance-tagged parameters | **182** (47 measured, 30 nominal, 105 assumed) |
+| engines assembled at integrated resolution | **14** |
+| state variables, integrated resolution | **728** |
+| provenance-tagged parameters | **205** (48 measured, 42 nominal, 112 assumed, **3 fitted**) |
+
+The three fitted parameters are named and kept to three on purpose: one
+releaser gain and the two opioid gains. Each is calibrated against a domain
+that is then reported as calibration rather than validation, in
+[docs/VALIDATION.md](docs/VALIDATION.md). Everything else is measured,
+consensus, or assumed-and-labelled.
 
 Resolution selects which of that is assembled:
 
@@ -131,8 +138,8 @@ Resolution selects which of that is assembled:
 |---|---|---|---|
 | `molecular` | 2 | 165 | 0.3 s |
 | `cellular` | 4 | 465 | — |
-| `organ` | 8 | 558 | 50 s |
-| `integrated` | 13 | 717 | 22 s |
+| `organ` | 9 | 569 | 50 s |
+| `integrated` | 14 | 728 | 22 s |
 
 ## Numbers this build actually produces
 
@@ -186,10 +193,10 @@ against a vehicle animal, at organ resolution:
 
 | | DA striatum | DA accumbens | DA cortex | 5-HT raphe | NE cortex | ACh striatum |
 |---|---|---|---|---|---|---|
-| amphetamine 2 mg/kg (substrate releaser) | 2.14 | 2.35 | **37.6** | 1.19 | **17.5** | 0.99 |
-| cocaine 10 mg/kg (broad uptake blocker) | **3.55** | **3.31** | 2.55 | **4.33** | 3.05 | 0.97 |
-| fluoxetine 10 mg/kg (selective uptake blocker) | 1.14 | 0.99 | 1.59 | **24.8** | 1.79 | 1.03 |
-| donepezil 3 mg/kg (cholinesterase inhibitor) | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | **1.71** |
+| amphetamine 2 mg/kg (substrate releaser) | 6.8 | 6.7 | 8.8 | 1.2 | **9.6** | 0.9 |
+| cocaine 10 mg/kg (broad uptake blocker) | **4.9** | **4.5** | 3.2 | **6.8** | 4.7 | 1.0 |
+| fluoxetine 10 mg/kg (selective uptake blocker) | 1.1 | 1.0 | 1.8 | **22.1** | 2.0 | 1.0 |
+| donepezil 3 mg/kg (cholinesterase inhibitor) | 1.0 | 1.0 | 1.0 | 1.0 | 1.0 | **1.7** |
 
 Four different routes produced these: reversal of the carrier, a rise in the
 apparent Michaelis constant of several carriers, the same at one carrier only,
@@ -198,20 +205,25 @@ one is a consequence of the wiring rather than an entry in a table — donepezil
 moves acetylcholine and nothing else; fluoxetine moves serotonin twenty-fold
 and dopamine not at all; cocaine moves all three monoamines together.
 
-**Two numbers in this table are wrong, and the reasons are known.** Amphetamine
-raises cortical dopamine 37-fold where the corpus measures 8.8-fold at this
-dose, and its striatal rise, 2.1-fold, is smaller than cocaine's, which inverts
-the real pharmacology -- the measured striatal rise is 11.5-fold. The measured
-cortex-to-striatum ratio is 0.77; the model's is 17. The direction of the cortical asymmetry is right — cortical
-dopamine is cleared by the noradrenaline transporter, which amphetamine binds
-more tightly than the dopamine transporter — but the magnitude is not. A
-releaser's fold change goes as ``(Km + basal)/basal``, so it amplifies any
-error in a small basal concentration, and the cortical dopamine pool is the
-smallest in the model. The striatal shortfall is an exposure error instead:
-intrinsic clearance has no structural dependence, because nine rat clearance
-observations cannot support one — every candidate with a structural term
-generalised worse than an intercept alone — so amphetamine is over-cleared and
-reaches only 7% dopamine transporter occupancy. Both are
+**The numbers are peak fold change over the measurement window, and they are
+reproducible to every digit printed** — which they were not until the
+fingerprint stopped being hashed with a per-process salt, and
+[docs/VALIDATION.md](docs/VALIDATION.md) has that story because it is the one
+most worth reading.
+
+**One thing in this table is still wrong, and the reason is known.**
+Amphetamine's cortical dopamine rise, 8.8-fold, sits *above* its striatal one,
+6.8-fold, where the corpus measures 8.8 against 11.5 — a cortex-to-striatum
+ratio of 1.3 against a measured 0.77. The error has come down from 2.0 by
+driving reverse transport from measured release potencies rather than binding
+occupancy and by splitting each pool's clearance between its carrier and its
+enzymes, but it has not changed sign: amphetamine releases about threefold more
+potently at the noradrenaline transporter, that carrier is what clears cortical
+dopamine, and making the cortical pool six times less carrier-dependent damps
+the consequence without reversing it. Something on the cortical side is still
+missing. The two dense terminal fields are also about twice too low, which is
+the residual spread in a single releasing gain that four pools imply four
+different values for. Both are
 [documented](docs/LIMITATIONS.md) rather than corrected by moving the releaser
 gain, which would be tuning a parameter against the endpoint it is scored on.
 
@@ -317,6 +329,12 @@ python -m rattus twin --json runs/card.json  # the full scorecard
 Three rules make the resulting number mean something, and each is enforced by a
 test rather than by convention:
 
+- **The same question gets the same answer.** Predictions are bit-identical
+  between processes, which they were not: the circular fingerprint was built
+  with Python's per-process-salted `hash`, so molecular similarity — and
+  therefore every predicted affinity and the applicability gate itself —
+  changed from run to run. A test spawns subprocesses under three different
+  hash seeds, because an in-process assertion passes against the broken code.
 - **The readers cannot see the compound.** A reader turns a simulated treated /
   vehicle pair into the units the observation is reported in. None of them is
   given the compound name; a test parses their ASTs to confirm it.

@@ -105,6 +105,20 @@ NeuralEngine ------------------ rate network fixed point; dopamine release,
   |                             uptake, autoreceptor control, releaser efflux;
   |                             receptor-gated corticostriatal plasticity
   |-----> SystemicEngine ------ baroreflex, temperature, QT
+  |-----> NociceptionEngine --- afferent drive -> dorsal horn: prostaglandin
+  |                             sensitisation, NMDA wind-up, segmental opioid
+  |                             and cannabinoid inhibition, alpha-2-delta
+  |                             reduction of evoked transmission, and
+  |                             descending inhibition read from the *spinal
+  |                             transmitter pools the NeuralEngine already
+  |                             solves* -- so a reuptake inhibitor becomes an
+  |                             analgesic with nothing entered for it.  Driven
+  |                             by occupancy x intrinsic efficacy against a
+  |                             functional EC50, not by the binding constant:
+  |                             mu occupancy is 98% at the lowest analgesic
+  |                             dose, so nothing computed from it can be
+  |                             graded.  The preparation -- naive, inflamed,
+  |                             nerve-injured -- is part of the simulation
   v
 BiomechanicsEngine ----------- CPG frequency and amplitude -> hip excursion
   |                             (from the calibrated limb model) -> stride ->
@@ -143,7 +157,7 @@ not just how finely they are integrated.
 
 ## Keeping declared breadth off the solver
 
-The organism *declares* 515 receptor populations, 64 cell populations, 51
+The organism *declares* 553 receptor populations, 64 cell populations, 51
 circuit nodes and 11 transmitter pools. A naive formulation of that is well
 over two thousand differential equations, and an implicit method would then
 spend two thousand derivative evaluations refreshing one Jacobian. The

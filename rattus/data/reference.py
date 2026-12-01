@@ -90,6 +90,59 @@ TARGETS: dict[str, Target] = {
                    "motor_cortex": 15.0, "dorsal_striatum": 10.0},
                   g_coupled_fraction=0.45,
                   note="widely expressed inhibitory brake on excitability"),
+    "COX1": Target("COX1", "Ptgs1", "cyclooxygenase", "enzyme",
+                   {"stomach": 45.0, "kidney": 30.0, "vasculature": 25.0,
+                    "spleen": 20.0, "spinal_cord": 12.0, "gut": 35.0,
+                    "skeletal_muscle": 8.0, "brainstem": 8.0,
+                    "hypothalamus": 10.0, "prefrontal_cortex": 6.0},
+                   note="constitutive isoform; gastric and renal prostaglandin "
+                        "synthesis, which is why inhibiting it is what makes a "
+                        "non-selective anti-inflammatory ulcerogenic rather "
+                        "than what makes it analgesic"),
+    "COX2": Target("COX2", "Ptgs2", "cyclooxygenase", "enzyme",
+                   {"spinal_cord": 30.0, "hypothalamus": 26.0,
+                    "vasculature": 10.0, "kidney": 12.0, "spleen": 18.0,
+                    "gut": 10.0, "prefrontal_cortex": 10.0,
+                    "hippocampus": 12.0, "brainstem": 10.0,
+                    "skeletal_muscle": 6.0},
+                   note="inducible isoform, constitutively present in spinal "
+                        "cord and hypothalamus; the spinal pool is the one "
+                        "that sets nociceptive gain and the hypothalamic pool "
+                        "the one that sets the fever set point.  Density here "
+                        "is the resting level; an inflammatory challenge "
+                        "raises it, which is what the immune engine does"),
+    "CACNA2D1": Target("CACNA2D1", "Cacna2d1", "calcium channel subunit",
+                       "channel",
+                       {"spinal_cord": 28.0, "somatosensory_cortex": 14.0,
+                        "thalamus": 16.0, "hippocampus": 14.0,
+                        "prefrontal_cortex": 10.0, "brainstem": 10.0,
+                        "amygdala": 10.0, "cingulate_cortex": 10.0},
+                       note="the alpha-2-delta auxiliary subunit, and the "
+                            "gabapentinoid site.  It is not a channel pore: "
+                            "binding it reduces the trafficking of "
+                            "calcium channels to the terminal, so the effect "
+                            "is a fall in evoked transmitter release rather "
+                            "than a block of current, and it is "
+                            "use-dependent, appearing in a sensitised dorsal "
+                            "horn and not in a naive one"),
+    "GABAA_BARB": Target("GABAA_BARB", "Gabrb2",
+                         "ligand-gated chloride channel", "channel",
+                         {"prefrontal_cortex": 30.0, "motor_cortex": 28.0,
+                          "hippocampus": 26.0, "thalamus": 26.0,
+                          "brainstem": 22.0, "cerebellum": 30.0,
+                          "amygdala": 24.0, "spinal_cord": 18.0,
+                          "somatosensory_cortex": 26.0,
+                          "cingulate_cortex": 26.0},
+                         note="the barbiturate site, which is not the "
+                              "benzodiazepine site and does not behave like "
+                              "it.  A benzodiazepine raises the frequency of "
+                              "channel opening and cannot act without GABA, "
+                              "so its effect saturates; a barbiturate "
+                              "prolongs the open state and at high occupancy "
+                              "gates the channel directly, which is why one "
+                              "is survivable in overdose and the other is "
+                              "not.  Modelled as a separate population on the "
+                              "same receptor for exactly that reason"),
     "hERG": Target("hERG", "Kcnh2", "voltage-gated K channel", "channel",
                    {"heart": 30.0},
                    note="cardiac safety liability target"),
@@ -327,6 +380,80 @@ AFFINITY_PRIOR: dict[str, dict] = {
     # attached; U-50488 is absent because its structure in this repository
     # disagrees with the published weight by 50 daltons and needs resolving
     # from a primary source before anything is keyed to it.
+    # --- cyclooxygenase, the alpha-2-delta subunit and the barbiturate site.
+    # Eight corpus compounds engaged nothing at all in this model until these
+    # targets existed, and the reason was not an applicability gate: there was
+    # nowhere for an anti-inflammatory, a gabapentinoid or a barbiturate to
+    # bind.  Affinities are consensus inhibitory potencies against the rat or
+    # recombinant protein expressed as pKi.  The selectivity ratios are what
+    # carry the pharmacology; the absolute values are consensus figures and
+    # are tagged as such.
+    #
+    # Each structure here is the one `STRUCTURES` holds for the same compound,
+    # so the reference ligand and the corpus compound are the same molecule.
+    # They diverged once, and a reference ligand that is a different molecule
+    # from the compound being predicted trains the affinity model on one thing
+    # and tests it on another.
+    "ibuprofen": {"smiles": 'CC(C)Cc1ccc(C(C)C(=O)O)cc1',
+                  "pKi": {"COX1": 5.5, "COX2": 5.2}},
+    "indomethacin": {"smiles": 'COc1ccc2c(c1)c(CC(=O)O)c(C)n2C(=O)c1ccc(Cl)cc1',
+                     "pKi": {"COX1": 7.3, "COX2": 6.7}},
+    # Paracetamol is deliberately weak at both isoforms.  It is a poor
+    # inhibitor of the peripheral enzyme in the oxidising environment of
+    # inflamed tissue, which is why it is an antipyretic and a weak analgesic
+    # and not an anti-inflammatory.  Entering it as a potent cyclooxygenase
+    # inhibitor would make this model predict an anti-inflammatory drug that
+    # does not exist, and would do it by flattering the formalin rows.
+    "paracetamol": {"smiles": 'CC(=O)Nc1ccc(O)cc1',
+                    "pKi": {"COX1": 4.2, "COX2": 4.5}},
+    # Three more carboxylic-acid anti-inflammatories and one coxib, as
+    # reference ligands rather than corpus compounds: without them the
+    # affinity model has two acids and a phenol to generalise from, and the
+    # applicability gate would refuse every anti-inflammatory it was then
+    # asked about.
+    "aspirin": {"smiles": 'CC(=O)Oc1ccccc1C(=O)O',
+                "pKi": {"COX1": 5.2, "COX2": 4.6}},
+    "naproxen": {"smiles": 'COc1ccc2cc(ccc2c1)C(C)C(=O)O',
+                 "pKi": {"COX1": 6.0, "COX2": 5.8}},
+    "diclofenac": {"smiles": 'OC(=O)Cc1ccccc1Nc1c(Cl)cccc1Cl',
+                   "pKi": {"COX1": 7.0, "COX2": 7.4}},
+    "celecoxib": {"smiles": 'Cc1ccc(cc1)-c1cc(nn1-c1ccc(cc1)S(N)(=O)=O)C(F)(F)F',
+                  "pKi": {"COX2": 7.4, "COX1": 5.4}},
+    "gabapentin": {"smiles": 'NCC1(CC(=O)O)CCCCC1',
+                   "pKi": {"CACNA2D1": 7.2}},
+    "pregabalin": {"smiles": 'CC(C)CC(CN)CC(=O)O',
+                   "pKi": {"CACNA2D1": 7.5}},
+    "pentobarbital": {"smiles": 'CCCC(C)C1(CC)C(=O)NC(=O)NC1=O',
+                      "pKi": {"GABAA_BARB": 4.6}},
+    "U-50488": {"smiles": 'CN(C)C1CCCCC1N(Cc1ccccc1)C(=O)Cc1ccc(Cl)cc1Cl',
+                "pKi": {"KOR": 8.8, "MOR": 5.6, "DOR": 5.0}},
+    # A target needs three annotated ligands before the affinity model will
+    # build a process for it, which is a floor worth having: two points cannot
+    # distinguish a trend from a coincidence.  Both of the new sites arrived
+    # below it, so each gets its congeners and, more usefully, its explicit
+    # inactives -- the molecules that are structurally adjacent and do not
+    # bind are what teach the kernel where the pharmacophore stops.
+    #
+    # At the alpha-2-delta subunit the line is sharp and well established: a
+    # 3-alkyl substitution on the gamma-amino acid backbone confers binding,
+    # and the unsubstituted backbone has none.  GABA and vigabatrin are
+    # therefore entered as inactives rather than omitted, and they are what
+    # stops the model predicting that every small amino acid is a
+    # gabapentinoid.
+    "GABA": {"smiles": 'NCCCC(=O)O', "pKi": {"CACNA2D1": 4.0}},
+    "vigabatrin": {"smiles": 'C=CC(N)CCC(=O)O', "pKi": {"CACNA2D1": 4.0}},
+    # At the barbiturate site the equivalent line is 5,5-dialkyl
+    # substitution.  Barbituric acid itself is inactive, which is the classic
+    # structure-activity observation for the class, and without it the model
+    # has no way to know that the ring is not the pharmacophore.
+    "phenobarbital": {"smiles": 'CCC1(c2ccccc2)C(=O)NC(=O)NC1=O',
+                      "pKi": {"GABAA_BARB": 4.3}},
+    "thiopental": {"smiles": 'CCCC(C)C1(CC)C(=O)NC(=S)NC1=O',
+                   "pKi": {"GABAA_BARB": 5.2}},
+    "amobarbital": {"smiles": 'CCC1(CCC(C)C)C(=O)NC(=O)NC1=O',
+                    "pKi": {"GABAA_BARB": 4.6}},
+    "barbituric acid": {"smiles": 'O=C1CC(=O)NC(=O)N1',
+                        "pKi": {"GABAA_BARB": 3.0}},
     "MK-801": {"smiles": 'CC12c3ccccc3CC(c3ccccc31)N2', "pKi": {"NMDA": 8.3}},
     "DOI": {"smiles": 'CC(N)Cc1cc(OC)c(I)cc1OC', "pKi": {"5HT2A": 8.8, "5HT2C": 8.4}},
     "THC": {"smiles": 'CCCCCc1cc(O)c2c(c1)OC(C)(C)C1CCC(C)=CC21', "pKi": {"CB1": 7.4}},
@@ -542,6 +669,26 @@ def load_affinity_csv(path: str | Path) -> list[dict]:
 #: Entries here are classifications from pharmacological literature, and any
 #: novel compound's efficacy is reported with explicitly low confidence.
 EFFICACY_PRIOR: dict[tuple[str, str], float] = {
+    # Enzyme and channel-subunit inhibitors: tau = 0, the convention here for
+    # an occupancy whose effect is loss of the target's function.
+    ("ibuprofen", "COX1"): 0.0, ("ibuprofen", "COX2"): 0.0,
+    ("indomethacin", "COX1"): 0.0, ("indomethacin", "COX2"): 0.0,
+    ("paracetamol", "COX1"): 0.0, ("paracetamol", "COX2"): 0.0,
+    ("celecoxib", "COX2"): 0.0, ("celecoxib", "COX1"): 0.0,
+    ("aspirin", "COX1"): 0.0, ("aspirin", "COX2"): 0.0,
+    ("naproxen", "COX1"): 0.0, ("naproxen", "COX2"): 0.0,
+    ("diclofenac", "COX1"): 0.0, ("diclofenac", "COX2"): 0.0,
+    ("gabapentin", "CACNA2D1"): 0.0, ("pregabalin", "CACNA2D1"): 0.0,
+    # A barbiturate is a positive modulator that becomes a direct agonist as
+    # occupancy rises, which is the whole clinical difference from a
+    # benzodiazepine, so its transducer ratio is high rather than zero.
+    ("pentobarbital", "GABAA_BARB"): 3.0,
+    ("U-50488", "KOR"): 8.0, ("U-50488", "MOR"): 0.0,
+    ("GABA", "CACNA2D1"): 0.0, ("vigabatrin", "CACNA2D1"): 0.0,
+    ("phenobarbital", "GABAA_BARB"): 2.0,
+    ("amobarbital", "GABAA_BARB"): 2.5,
+    ("thiopental", "GABAA_BARB"): 3.5,
+    ("barbituric acid", "GABAA_BARB"): 0.0,
     ("adenosine", "A1R"): 10.0, ("adenosine", "A2A"): 10.0,
     ("NECA", "A1R"): 10.0, ("NECA", "A2A"): 10.0,
     ("CGS-21680", "A2A"): 9.0, ("CGS-21680", "A1R"): 4.0,
@@ -643,6 +790,55 @@ RELEASER_PRIOR: dict[str, dict[str, float]] = {
     "atomoxetine": {"NET": 0.0},
     "reboxetine": {"NET": 0.0},
     "bupropion": {"DAT": 0.0, "NET": 0.0},
+    # Annotated because their release potencies are measured below, and an
+    # efficacy guessed by a structural rule alongside a measured potency would
+    # be the weaker half deciding the result.  Fenfluramine's zero at the
+    # dopamine transporter is a measurement, not an omission: it releases no
+    # dopamine up to 10 uM.
+    "MDMA": {"SERT": 1.0, "NET": 1.0, "DAT": 0.9},
+    "fenfluramine": {"SERT": 1.0, "NET": 0.8, "DAT": 0.0},
+}
+
+
+#: Measured potency for *releasing* a transmitter, EC50 in nM, from the rat
+#: brain synaptosome release assay.
+#:
+#: This is a different quantity from the binding constant, and conflating them
+#: was a real error in this model rather than a refinement of one.  Binding
+#: affinity at a monoamine transporter describes *uptake inhibition*: the
+#: concentration at which a ligand occupies the carrier and stops it carrying.
+#: Releasing is a transport cycle the substrate has to be carried through, and
+#: it has its own concentration-response, which for the amphetamines lies one
+#: to two orders of magnitude below the binding constant.  Driving reverse
+#: transport from binding occupancy therefore puts the whole releaser class in
+#: the wrong regime: at any dose that produces a behavioural effect, release is
+#: already saturated, and an occupancy of thirty-six per cent against
+#: sixty-six is a difference the pharmacology does not have.
+#:
+#: The practical consequence is that these numbers *remove* a free parameter
+#: rather than adding one.  With the drive saturated, a releaser's regional
+#: pattern has to come from the clearance physiology of each terminal field,
+#: which is measured independently, instead of from the ratio of two
+#: dissociation constants.
+#:
+#: ``Evidence.MEASURED``: these are reported EC50 values from the Rothman and
+#: Baumann rat synaptosome series, not consensus estimates.  Dopamine release
+#: is assayed in caudate, noradrenaline in hypothalamus and serotonin in whole
+#: brain or cortex, and the figures are for the isomer named.  A compound
+#: absent from this table has no measured release potency, which the engine
+#: reports as such rather than filling in: a potency inferred from a
+#: structural neighbour would be exactly the invention the applicability gate
+#: exists to refuse.
+RELEASE_EC50_nM: dict[str, dict[str, float]] = {
+    # name -> transporter -> EC50 for release, nM
+    "amphetamine": {"DAT": 24.8, "NET": 7.2, "SERT": 1765.0},
+    "methamphetamine": {"DAT": 24.0, "NET": 12.0, "SERT": 736.0},
+    "MDMA": {"DAT": 142.0, "NET": 110.0, "SERT": 70.8},
+    # (+/-)-fenfluramine: a serotonin releaser with a noradrenaline component
+    # and no dopamine release at all up to 10 uM, which is the cleanest
+    # selectivity contrast in the set and the one a binding-driven drive
+    # cannot reproduce.
+    "fenfluramine": {"SERT": 51.7, "NET": 302.0, "DAT": 10000.0},
 }
 
 

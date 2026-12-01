@@ -441,11 +441,11 @@ class NeuralEngine(BaseEngine):
                     "global multiplier on autoreceptor release suppression",
                     cv=0.3, lower=0.0, upper=3.0),
                 "releaser_turnover_gain": Param(
-                    20.0, "x baseline release flux", Evidence.NOMINAL,
+                    3.7, "x baseline release flux", Evidence.FITTED,
                     "how many times its own resting output a terminal is "
                     "driven to release at full occupancy of its carrier by a "
                     "substrate releaser",
-                    cv=0.5, lower=1.0, upper=80.0,
+                    cv=0.4, lower=0.5, upper=40.0,
                     note="Reverse transport is scaled by the terminal's "
                          "resting turnover, not by its carrier's maximal "
                          "capacity.  An absolute rate was the first thing "
@@ -455,28 +455,77 @@ class NeuralEngine(BaseEngine):
                          "cortical one.  Scaling by carrier capacity fixed "
                          "that and was still wrong, because the resulting "
                          "fold change goes as Km/basal, which is 20 in dorsal "
-                         "striatum and 250 in cortex -- so it predicts a "
-                         "cortical response twelve times the striatal one.  "
-                         "The corpus measures them as comparable: at 2 mg/kg "
-                         "intraperitoneal amphetamine, 11.5-fold in dorsal "
-                         "striatum, 13.5-fold in accumbens and 8.8-fold in "
-                         "cortex, across resting concentrations that differ "
-                         "twelvefold.  Scaling by resting turnover reproduces "
-                         "that invariance analytically: the fold change "
-                         "becomes 1 + gain x occupancy, with no dependence on "
-                         "the region at all.  The mechanism behind it is that "
-                         "the exported transmitter comes from the cytosolic "
-                         "store, whose resupply is the terminal's turnover; "
-                         "the carrier's Vmax is a clearance capacity sized to "
-                         "clear quantal transients and sits orders above the "
-                         "mean turnover, so it is the wrong scale.  The gain "
-                         "is anchored on in vitro superfusion, where "
-                         "amphetamine evokes of order ten to forty times "
-                         "basal dopamine efflux from striatal preparations at "
-                         "saturating concentrations.  That is a different "
-                         "preparation from the in vivo dialysis rows this "
-                         "model is scored on, and no dialysis row was used to "
-                         "choose it."),
+                         "striatum and 250 in cortex.  Scaling by resting "
+                         "turnover removes the regional term entirely.\n\n"
+                         "THIS VALUE IS FITTED, to four microdialysis fold "
+                         "changes, and the dialysis magnitude domain is "
+                         "therefore calibration for it and not a test of it.  "
+                         "What is a test, and what this value rests on, is "
+                         "that one scalar can fit those four at all.  Driving "
+                         "reverse transport from each pool's measured release "
+                         "EC50 rather than from binding occupancy, the gains "
+                         "the four pools separately imply are 4.87 in dorsal "
+                         "striatum, 5.92 in accumbens, 2.72 for cortical "
+                         "dopamine and 2.43 for cortical noradrenaline -- a "
+                         "2.4-fold spread across pools whose resting "
+                         "concentrations differ 25-fold and whose clearance "
+                         "capacities differ 33-fold, and 3.7 is their "
+                         "geometric mean.  Driven from binding occupancy, as "
+                         "this model did until the release potencies were "
+                         "entered, the same four imply 13.4, 16.3, 4.2 and "
+                         "3.7: a 4.4-fold spread, ordered the wrong way "
+                         "round, which no single number fits.  The collapse "
+                         "from one to the other came entirely from measured "
+                         "release assays and no dialysis row was used to "
+                         "obtain it.\n\n"
+                         "It sits below the in vitro superfusion range of ten "
+                         "to forty times basal efflux that the previous value "
+                         "was taken from, and that tension is real rather "
+                         "than resolved: a superfusion chamber has neither an "
+                         "intact clearance capacity nor an autoreceptor "
+                         "brake, so its fold efflux and this gain are not the "
+                         "same quantity, and the earlier reading of them as "
+                         "interchangeable is what let a gain of 20 stand."),
+                "extracellular_volume_fraction": Param(
+                    0.20, "L extracellular / L tissue", Evidence.MEASURED,
+                    "fraction of brain tissue volume that is extracellular "
+                    "space, which converts a flux per unit extracellular "
+                    "volume into one per gram of tissue",
+                    cv=0.1, lower=0.05, upper=0.4,
+                    note="The conversion is what makes a transmitter store "
+                         "comparable with an extracellular concentration at "
+                         "all.  Without it the two live in different units "
+                         "and a mass budget cannot be written."),
+                "release_reserve_fraction": Param(
+                    0.35, "fraction of resting content", Evidence.NOMINAL,
+                    "store level below which impulse release starts to fall, "
+                    "as a fraction of resting content; above it release is "
+                    "maintained",
+                    cv=0.4, lower=0.05, upper=1.0,
+                    note="The readily-releasable pool is replenished "
+                         "preferentially, so a terminal holds its output "
+                         "steady through a moderate loss of content and only "
+                         "fails when the loss is large.  That is what makes "
+                         "reserpine's effect sudden rather than graded, and "
+                         "it is why a reuptake blocker -- which costs a "
+                         "terminal field a little transmitter through the "
+                         "non-carrier route -- does not thereby reduce its own "
+                         "effect."),
+                "synthesis_relief_gain": Param(
+                    2.0, "x", Evidence.ASSUMED,
+                    "how far synthesis rises when the store is fully "
+                    "depleted, as a multiple of its resting rate, from relief "
+                    "of end-product inhibition",
+                    cv=0.5, lower=0.0, upper=5.0,
+                    note="Tyrosine hydroxylase is inhibited competitively by "
+                         "its own product at the pterin site, so a terminal "
+                         "that has exported its dopamine synthesises faster.  "
+                         "It is why amphetamine measurably raises striatal "
+                         "catecholamine synthesis, and why tissue content is "
+                         "not depleted at doses that empty a good deal of the "
+                         "releasable pool.  The magnitude is assumed; what it "
+                         "must not be is zero, which would make every "
+                         "releaser deplete its terminal field."),
                 "enzyme_clearance_share": Param(
                     0.45, "fraction", Evidence.ASSUMED,
                     "share of a pool's clearance that its enzymes carry, and "
@@ -511,6 +560,23 @@ class NeuralEngine(BaseEngine):
         self.fixed_point_failures = 0
         #: times a transmitter pool was held at its ceiling, likewise reported
         self.pool_ceiling_hits = 0
+        #: pools that declare a measured tissue content, and so carry a store
+        self._store_idx = np.array(
+            [k for k, q in enumerate(self.pools)
+             if q.tissue_nmol_per_g > 0.0 and q.turnover_per_h > 0.0],
+            dtype=int)
+        #: times a store was driven to the floor; reported, never hidden
+        self.store_floor_hits = 0
+        #: Last extracellular non-carrier clearance flux per pool, uM/s,
+        #: which is the only clearance route that is a net loss to the store,
+        #: and the enzyme occupancy that was acting on each pool.
+        #:
+        #: Both are filled by `solve_fast` and read by `store_derivative`.
+        #: They are initialised here because in dynamic mode `pre_rhs` does not
+        #: call `solve_fast`, so the first derivative evaluation reaches the
+        #: store before either has been computed.
+        self._last_loss = np.zeros(len(self.pools))
+        self._last_enz = np.zeros(len(self.pools))
         self._tau = np.array([n.tau_s for n in self.nodes])
         self._rmax_arr = np.array([n.r_max for n in self.nodes])
 
@@ -522,10 +588,17 @@ class NeuralEngine(BaseEngine):
                    units="uM", scale=0.01, lower=0.0)
         layout.add("neural.wplastic", [f"{a}->{b}" for a, b, _ in PLASTIC],
                    units="weight", scale=1.0)
+        if self._store_idx.size:
+            layout.add("neural.store",
+                       [self.pools[k].name for k in self._store_idx],
+                       units="fraction of resting content", scale=1.0,
+                       lower=0.0)
 
     def wire(self, layout: StateLayout) -> None:
         self._sl_rate = layout.block("neural.rate").slice
         self._sl_pool = layout.block("neural.transmitter").slice
+        self._sl_store = (layout.block("neural.store").slice
+                          if self._store_idx.size else None)
         if self.cellular is not None:
             for i, n in enumerate(self.nodes):
                 if n.gain_pop and n.gain_pop in self.cellular.index:
@@ -578,6 +651,8 @@ class NeuralEngine(BaseEngine):
         state.set("neural.rate", r0)
         state.set("neural.transmitter", [p.basal_uM for p in self.pools])
         state.set("neural.wplastic", self._w0)
+        if self._store_idx.size:
+            state.set("neural.store", np.ones(self._store_idx.size))
         self._r0 = r0
         self._rmax = rmax
         resid = _f(self.W @ r0 + self.bias, rmax) - r0
@@ -703,7 +778,13 @@ class NeuralEngine(BaseEngine):
             tone0[m0] = pool[self._sub_pool_map[m0]]
         _, od0 = self.receptor.subset_response(sub, tone0, slope)
         blk0 = np.where(self.receptor.is_transporter[self._sub_idx], od0, 0.0)
-        rel0 = blk0 * sub["rel_d"]
+        # Blockade is an occupancy; the releasing drive is not, and comes
+        # precomputed from the release concentration-response wherever that
+        # has been measured.  Only where it has not does it fall back on
+        # occupancy times efficacy, which is the quantity this used to use for
+        # every releaser and which is about seventyfold too weak a potency.
+        rel0 = np.where(sub["rel_drive"] > 0.0, sub["rel_drive"],
+                        blk0 * sub["rel_d"])
         enz0 = np.where(
             np.isin(self.receptor.chan_polarity[self._sub_idx] * 0 + 1, [1]),
             od0, 0.0)
@@ -713,6 +794,15 @@ class NeuralEngine(BaseEngine):
         if len(self._adeno_idx):
             act = float(np.mean(r[self._adeno_idx]
                                 / np.maximum(self._r0[self._adeno_idx], 1e-9)))
+
+        # Store level per pool, 1.0 where no store is modelled.  Reverse
+        # transport draws on it, so it is read before the pool loop and the
+        # loop records what each pool's non-carrier clearance is costing it.
+        store = np.ones(len(self.pools))
+        if self._sl_store is not None:
+            store[self._store_idx] = np.clip(y[self._sl_store], 0.0, None)
+        self._last_loss = np.zeros(len(self.pools))
+        self._last_enz = np.zeros(len(self.pools))
 
         cl_scale = th["clearance_scale"]
         rel_scale = th["release_scale"]
@@ -730,7 +820,7 @@ class NeuralEngine(BaseEngine):
             enz_occ = 0.0
             if c["enzymes_s"]:
                 enz_occ = float(np.max([od0[j] for j in c["enzymes_s"]]))
-            vmax_eff = vmax * (1.0 - enz_share * enz_occ)
+            self._last_enz[k] = enz_occ
 
             # transporter blockade raises the apparent Michaelis constant
             block = rel_drive = 0.0
@@ -748,12 +838,55 @@ class NeuralEngine(BaseEngine):
             uptake_basal = (vmax * p.basal_uM / (km + p.basal_uM)
                             + kdiff * p.basal_uM)
             leak = p.leak_fraction * uptake_basal
+
+            # Split the resting clearance between the carrier, which saturates
+            # and which a transporter ligand can take away, and everything
+            # that is neither -- enzymatic removal by COMT and MAO, and loss
+            # into the capillary bed -- which is first-order here because
+            # those enzymes' Michaelis constants for a monoamine are of order
+            # a hundred micromolar, two to three orders above anything this
+            # model reaches.  The split is made *at the resting point*, so the
+            # two routes sum to exactly the clearance that held the pool at
+            # its measured basal concentration and the resting state stays a
+            # fixed point whatever the share is.
+            vmax_eff, k_nc = vmax, kdiff
+            if p.noncarrier_share > 0.0:
+                k_nc = max(kdiff, p.noncarrier_share * uptake_basal / p.basal_uM)
+                carrier_rest = uptake_basal - k_nc * p.basal_uM
+                if carrier_rest <= 0.0:
+                    # the declared share leaves the carrier nothing to do; the
+                    # pool is entirely non-carrier and the transporter cannot
+                    # move it, which is a statement about the data and is not
+                    # silently rounded into a tiny positive capacity
+                    vmax_eff, carrier_rest = 0.0, 0.0
+                else:
+                    vmax_eff = carrier_rest * (km + p.basal_uM) / p.basal_uM
+                # The enzymes act on the route they actually are.  Full
+                # inhibition removes the enzymatic share and leaves the
+                # capillary loss, rather than reducing the *carrier's*
+                # capacity, which is what the single lumped Vmax used to make
+                # a monoamine-oxidase inhibitor do.
+                k_nc = kdiff + (k_nc - kdiff) * (1.0 - enz_occ)
+            else:
+                # No declared split: the saturable route is whatever this pool
+                # has -- the carrier for a monoamine, the esterase for
+                # acetylcholine, nothing at all for adenosine -- and the
+                # enzymes act on it as before, unchanged.
+                vmax_eff = vmax * (1.0 - enz_share * enz_occ)
             # Scaled by resting turnover (`uptake_basal`, which at steady
             # state *is* the resting release flux), not by carrier capacity.
             # `uptake_basal` is built from the uninhibited vmax and km, so a
             # releaser that also blocks its carrier -- which amphetamine does
             # -- does not have its own efflux scaled down by that blockade.
-            efflux = th["releaser_turnover_gain"] * rel_drive * uptake_basal
+            # Scaled by the store, because reverse transport exports what
+            # the terminal is holding.  This is the term that bounds a
+            # releaser: at full drive the demand is far above what synthesis
+            # can replace, the store falls, and the efflux falls with it until
+            # the two balance.  The gain no longer sets the magnitude on its
+            # own, which is the point -- it was absorbing every other error in
+            # the chain.
+            efflux = (th["releaser_turnover_gain"] * rel_drive
+                      * uptake_basal * store[k])
 
             # inflammation suppresses monoamine release without touching
             # clearance, which is a different signature from any drug action
@@ -767,7 +900,29 @@ class NeuralEngine(BaseEngine):
                 rate = r[c["source"]]
                 alpha = ((uptake_basal - leak) * rel_scale * immune_scale
                          / max(self._r0[c["source"]], 1e-9))
-                impulse = alpha * rate
+                # Release per impulse follows how much the terminal is
+                # holding, but not proportionally, and the difference matters
+                # more than it looks.
+                #
+                # Quantal release draws on a readily-releasable pool that is
+                # replenished preferentially from the rest, so a terminal
+                # buffers a moderate loss of total content with no fall in
+                # output at all: reserpine has to deplete the best part of a
+                # store before release fails, which is why partial depletion
+                # is behaviourally silent and near-total depletion is not.
+                #
+                # Making this proportional instead -- which is what it was
+                # first written as -- creates a negative feedback that cancels
+                # the drug it is supposed to be neutral to.  A reuptake
+                # blocker raises extracellular transmitter, the extra is lost
+                # to the non-carrier route, the store falls a little, release
+                # falls with it, and the rise it was meant to produce
+                # disappears: cocaine came out *below* vehicle in accumbens
+                # dopamine, 0.64-fold where the measurement is a threefold
+                # rise. A reuptake blocker does not deplete a terminal field,
+                # and the model must not make it do so.
+                impulse = alpha * rate * min(
+                    store[k] / max(th["release_reserve_fraction"], 1e-6), 1.0)
             else:
                 # adenosine: appearance follows metabolic activity
                 impulse = (uptake_basal - leak) * (
@@ -793,17 +948,19 @@ class NeuralEngine(BaseEngine):
                     return impulse * brake + leak + efflux
 
                 ceil_k = 200.0 * p.basal_uM + 1.0
-                out[k] = _solve_transmitter(supply, vmax_eff, km_app, kdiff,
+                out[k] = _solve_transmitter(supply, vmax_eff, km_app, k_nc,
                                             guess=float(pool[k]),
                                             ceiling=ceil_k)
                 if out[k] >= ceil_k - 1e-12:
                     self.pool_ceiling_hits += 1
+                self._last_loss[k] = k_nc * out[k]
             else:
                 ceil_k = 200.0 * p.basal_uM + 1.0
                 out[k] = min(_mm_balance(impulse + leak + efflux, vmax_eff,
-                                         km_app, kdiff), ceil_k)
+                                         km_app, k_nc), ceil_k)
                 if out[k] >= ceil_k - 1e-12:
                     self.pool_ceiling_hits += 1
+                self._last_loss[k] = k_nc * out[k]
         pool = out
 
         self._warm_pool = pool
@@ -813,13 +970,81 @@ class NeuralEngine(BaseEngine):
         return {"rates": r, "pools": pool, "responses": resp,
                 "occ": (od, oe), "gains": gains}
 
+    def store_derivative(self, y: np.ndarray, ctx) -> np.ndarray:
+        """ds/dt for each transmitter store, in fraction of resting content.
+
+        A mass budget on the terminal field, in the units the measurements
+        come in.  Three fluxes, per gram of tissue:
+
+        * **synthesis**, the measured turnover times the measured content,
+          raised as the store falls because the rate-limiting enzyme is
+          inhibited by its own product;
+        * **intraneuronal metabolism**, which carries the rest of the resting
+          turnover -- monoamine oxidase working on what the carrier has
+          already recaptured -- and is first-order in the store;
+        * **extracellular loss**, the non-carrier clearance at the
+          concentration the pool actually reached, converted from a flux per
+          litre of extracellular space to one per gram of tissue.  The
+          carrier's share is not a loss, because what it recaptures comes
+          back.
+
+        At rest the three balance exactly by construction, whatever the
+        measured numbers are, because the intraneuronal term is defined as the
+        remainder.  Away from rest they do not, and that is the whole value of
+        writing it: a releaser's demand on a sparse cortical terminal field is
+        a far larger fraction of its content than the same drug's demand on
+        the striatum, which is what makes the cortical response saturate
+        first.
+        """
+        th = self.theta(ctx)
+        f_ec = th["extracellular_volume_fraction"]
+        g_syn = th["synthesis_relief_gain"]
+        s_arr = np.clip(y[self._sl_store], 0.0, None)
+        out = np.empty(self._store_idx.size)
+        for n, k in enumerate(self._store_idx):
+            p = self.pools[k]
+            q0 = p.tissue_nmol_per_g                      # uM, tissue basis
+            j_syn0 = p.turnover_per_h * q0 / 3600.0        # uM/s, tissue basis
+            # The resting extracellular loss has to be computed exactly as
+            # the pool loop computes it, diffusion floor included, or the
+            # intraneuronal remainder is wrong by the difference and the store
+            # drifts in an untreated animal -- which then moves impulse
+            # release, and looks precisely like a drug effect.
+            u_rest = (p.vmax * p.basal_uM / (p.km + p.basal_uM)
+                      + p.diffusion * p.basal_uM)
+            k_nc_rest = max(p.diffusion,
+                            p.noncarrier_share * u_rest / p.basal_uM)
+            loss0 = min(f_ec * k_nc_rest * p.basal_uM, j_syn0)
+            j_intra0 = j_syn0 - loss0
+            sk = float(s_arr[n])
+            # End-product inhibition works in both directions: a depleted
+            # terminal synthesises faster, and one holding more than usual
+            # synthesises slower.  Clamping the relief at zero for a store
+            # above rest would let an enzyme inhibitor raise content without
+            # limit.
+            j_syn = j_syn0 * max(1.0 + g_syn * (1.0 - sk), 0.0)
+            # Most of a monoamine's turnover is monoamine oxidase working on
+            # what the carrier recaptured, inside the terminal, and that is
+            # the route an inhibitor of it mainly removes.  Taking it away
+            # raises the store, and a fuller terminal releases more per
+            # impulse -- which is how a monoamine-oxidase inhibitor raises an
+            # extracellular pool here, rather than by shrinking the capacity
+            # of a transporter it does not touch.
+            j_intra = j_intra0 * sk * (1.0 - float(self._last_enz[k]))
+            loss = f_ec * float(self._last_loss[k])
+            out[n] = (j_syn - j_intra - loss) / q0
+            if sk <= 0.0 and out[n] < 0.0:
+                out[n] = 0.0
+                self.store_floor_hits += 1
+        return out
+
     def pre_rhs(self, t, y, ctx) -> None:
         if self.mode != "quasistatic":
             return
         ctx.fast = self.solve_fast(y, ctx)
 
     def rhs(self, t, y, dy, state, ctx) -> None:
-        """Continuous dynamics, used only in ``mode="dynamic"``.
+        """Continuous dynamics; the store is integrated in either mode.
 
         In quasistatic mode the rates and the transmitter pools are algebraic
         functions of the slow state, solved in ``pre_rhs``, so there is nothing
@@ -829,6 +1054,16 @@ class NeuralEngine(BaseEngine):
         sub-second transients without reintroducing the stiffness of a full
         Michaelis-Menten pool equation at every site.
         """
+        if self._sl_store is not None:
+            # The store is genuinely slow -- tens of minutes -- so it is
+            # integrated even where the firing rates and the transmitter pools
+            # are solved algebraically.  `pre_rhs` has already run
+            # `solve_fast` at this state in quasistatic mode, so the
+            # extracellular loss it needs is the one at this y.
+            if self.mode == "quasistatic" and getattr(ctx, "fast", None) is None:
+                ctx.fast = self.solve_fast(y, ctx)
+            dy[self._sl_store] += self.store_derivative(y, ctx)
+
         if self.mode == "quasistatic":
             return
         th = self.theta(ctx)
@@ -865,6 +1100,10 @@ class NeuralEngine(BaseEngine):
             ctx.emit(f"neural.rate.{n.name}", float(r[i]))
         for k, p in enumerate(self.pools):
             ctx.emit(f"transmitter.{p.name}", float(state.y[self._sl_pool][k]))
+        if self._sl_store is not None:
+            sv = state.y[self._sl_store]
+            for n, k in enumerate(self._store_idx):
+                ctx.emit(f"store.{self.pools[k].name}", float(sv[n]))
 
         if not self.plasticity or th["plasticity_rate"] <= 0:
             return
@@ -947,6 +1186,11 @@ class NeuralEngine(BaseEngine):
                 "basal_uM": round(p.basal_uM, 6),
                 "fold_basal": round(float(vals[k] / max(p.basal_uM, 1e-12)), 4),
             })
+            if self._sl_store is not None and k in set(self._store_idx.tolist()):
+                n = int(np.where(self._store_idx == k)[0][0])
+                rows[-1]["tissue_nmol_per_g"] = p.tissue_nmol_per_g
+                rows[-1]["store_fraction"] = round(
+                    float(state.y[self._sl_store][n]), 4)
         return rows
 
     def pool_report(self) -> dict:

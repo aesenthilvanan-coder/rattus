@@ -123,6 +123,8 @@ class ReceptorEngine(BaseEngine):
         self.koff_d = np.zeros(n)
         self.tau_d = np.zeros(n)
         self.rel_d = np.zeros(n)
+        #: measured EC50 for releasing, in M, or zero where unmeasured
+        self.rel_ec50 = np.zeros(n)
         self.has_drug = np.zeros(n, dtype=bool)
         self.tau_e = np.zeros(n)
         self.koff_e_unit = np.zeros(n)   # koff per unit kon
@@ -149,6 +151,7 @@ class ReceptorEngine(BaseEngine):
                 self.koff_d[i] = inter.koff
                 self.tau_d[i] = inter.tau
                 self.rel_d[i] = inter.releaser_efficacy
+                self.rel_ec50[i] = inter.release_ec50_nM * 1e-9
             lig = ENDOGENOUS.get(s.target)
             if lig:
                 pki, tau = ENDOGENOUS_PHARMACOLOGY.get((lig, s.target), (0.0, 0.0))
@@ -402,6 +405,7 @@ class ReceptorEngine(BaseEngine):
             "tau_d": self.tau_d[idx],
             "const": self.const[idx],
             "rel_d": self.rel_d[idx],
+            "rel_drive": self.release_drive(cd)[idx],
         }
 
     @staticmethod
@@ -541,13 +545,47 @@ class ReceptorEngine(BaseEngine):
         od = (occ[0] if occ is not None else self.occupancies(y, ctx)[0])
         return self.chan_sign * od
 
+    def release_drive(self, cd: np.ndarray) -> np.ndarray:
+        """How hard reverse transport is being driven, per site, 0 to rel_d.
+
+        Driven by the *release* concentration-response where that has been
+        measured, and only by binding occupancy where it has not.  The two are
+        not interchangeable.  Occupying a carrier is what stops it carrying,
+        and the dissociation constant describes that; being carried through it
+        is a transport cycle with its own potency, and for the amphetamines
+        that potency sits one to two orders of magnitude lower -- 24.8 nM for
+        dopamine release against a dissociation constant this model puts at
+        1756 nM.
+
+        The difference is not a refinement.  It decides the regime: at any
+        dose that moves an animal, release is saturated at every carrier the
+        compound is a substrate of, so the drive carries no regional
+        information, and the ratio of two dissociation constants -- which is
+        what the occupancy route silently substitutes -- invents some.
+
+        Where no release assay has been entered, the fallback is the old
+        occupancy term, flagged at the interaction.  It is a known-wrong
+        potency rather than a missing number, and it is left in because
+        refusing every unmeasured releaser would take out more of the corpus
+        than it would clean up.
+        """
+        measured = self.is_transporter & self.has_drug & (self.rel_ec50 > 0.0)
+        drive = np.zeros(len(self.sites))
+        if measured.any():
+            c = cd[measured]
+            drive[measured] = (self.rel_d[measured] * c
+                               / (c + self.rel_ec50[measured]))
+        return drive
+
     def transporter_arrays(self, y: np.ndarray, ctx: Context | None = None,
                            occ: tuple[np.ndarray, np.ndarray] | None = None
                            ) -> tuple[np.ndarray, np.ndarray]:
         """(uptake blockade fraction, releasing drive) per site."""
         od = (occ[0] if occ is not None else self.occupancies(y, ctx)[0])
         blk = np.where(self.is_transporter & self.has_drug, od, 0.0)
-        rel = blk * self.rel_d
+        cd = self.drug_conc_M(y)
+        rel = np.where(self.rel_ec50 > 0.0, self.release_drive(cd),
+                       blk * self.rel_d)
         return blk, rel
 
     # ---- initialisation and reporting -----------------------------------

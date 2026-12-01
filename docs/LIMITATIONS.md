@@ -131,39 +131,132 @@ missing rather than a coefficient that is wrong.
   simulations. Switching the reader to unbound instead would score better and
   would be fitting the meaning of the data to the model; the basis has to come
   from a source, which is what `rattus ingest` is for.
-- **A releaser's regional scaling is now right, and its cortical magnitude is
-  still threefold high.** Reverse transport is scaled by the terminal's resting
-  turnover rather than by its carrier's maximal capacity, because the fold
-  change the latter produces goes as `Km/basal` -- 20 in dorsal striatum and
-  250 in cortex, so it predicted a cortical response twelve times the striatal
-  one. The corpus measures them as comparable: at 2 mg/kg intraperitoneally,
-  11.5-fold in dorsal striatum, 13.5-fold in accumbens, 8.8-fold in cortex and
-  9.4-fold for cortical noradrenaline, across resting concentrations that
-  differ twelvefold. Scaling by turnover reproduces that invariance
-  analytically -- the fold change becomes `1 + gain x occupancy`, with no
-  regional term at all -- and the gain is anchored on in vitro superfusion,
-  where amphetamine evokes of order ten to forty times basal dopamine efflux
-  from striatal preparations. No in vivo dialysis row was used to choose it.
+- **A releaser's regional pattern now comes from the right place, and its
+  magnitude is right in the sparse terminal fields and twice too low in the
+  dense ones.** Three things were wrong at once and they were compensating.
 
-  Peak fold change at 2 mg/kg, before and after, against the corpus:
+  Reverse transport was driven by `occupancy x releasing efficacy`, with the
+  occupancy computed at the affinity model's dissociation constant -- the
+  constant that describes *uptake inhibition*. Releasing is not uptake
+  inhibition; it is a transport cycle with its own concentration-response,
+  and in rat synaptosomes d-amphetamine releases dopamine with an EC50 of
+  24.8 nM against the 1756 nM this model puts its binding at, and
+  noradrenaline at 7.2 nM against 537 nM. At 2 mg/kg intraperitoneally the
+  unbound brain concentration peaks near 1 uM, so **both carriers are
+  saturated as releasers** and the drive carries no regional information. What
+  the model computed instead was 36 per cent occupancy at the dopamine
+  transporter against 65 at the noradrenaline one, and that difference is
+  what made the cortex, whose dopamine is cleared by the noradrenaline
+  transporter, come out above the striatum where the measurement puts it
+  below. Release EC50s are now entered as data, per compound and per carrier,
+  by exact name only: the same scaffold spans two orders of magnitude --
+  fenfluramine is an amphetamine with a trifluoromethyl and releases no
+  dopamine at all below 10 uM -- so a neighbour's potency carries no
+  information and is refused rather than interpolated.
 
-  | pool | carrier-scaled | turnover-scaled | measured |
+  Each pool's clearance is now split between its carrier, which saturates and
+  which a transporter ligand takes away, and the non-carrier route, which is
+  first-order because COMT's Michaelis constant for a monoamine is of order a
+  hundred micromolar. That split is what makes the cortex respond *less* than
+  the striatum: its non-carrier share is six times larger, so a given drive
+  buys less of a rise. It also ends a real conflation, in which a
+  monoamine-oxidase inhibitor got its effect by reducing the *transporter's*
+  capacity.
+
+  And reverse transport draws on a store of measured size, replaced at a
+  measured rate, which is what makes the response peak and decay instead of
+  rising to whatever the gain implies.
+
+  | pool | before | now | measured |
   |---|---|---|---|
-  | dopamine, dorsal striatum | 8.1x | 12.9x | 11.5x |
-  | dopamine, accumbens | 9.4x | 12.4x | 13.5x |
-  | dopamine, cortex | 163.8x | 26.1x | 8.8x |
-  | noradrenaline, cortex | 81.7x | 31.2x | 9.4x |
+  | dopamine, dorsal striatum | 12.9x | 6.74x | 11.5x |
+  | dopamine, accumbens | 12.4x | 6.51x | 13.5x |
+  | dopamine, cortex | 26.1x | 8.68x | 8.8x |
+  | noradrenaline, cortex | 31.2x | 9.63x | 9.4x |
 
-  The striatal and accumbens responses are now within a tenth. Cortex remains
-  three times high and cortical noradrenaline three and a third, which is a
-  real residual rather than a rounding: the model still gives the cortex a
-  larger fold change than the striatum where the measurement gives it a
-  smaller one, because amphetamine binds the noradrenaline transporter that
-  clears cortical dopamine about threefold more tightly than it binds the
-  dopamine transporter, and nothing offsets that. What is still missing is the
-  cytosolic store itself -- reverse transport drawing on a finite pool that
-  depletes, which would cap a sparse terminal field sooner than a dense one.
-  The gain is not the thing to adjust.
+  The geometric-mean fold error over the four falls from 1.86x to 1.37x, and
+  the time to peak moves to twenty-one minutes against a measured twenty to
+  thirty with nothing fitted to it. The regional ordering is still wrong:
+  cortical dopamine comes out above striatal, 8.68-fold against 6.81, where
+  the corpus has 8.8 against 11.5. The cortex-to-striatum ratio has gone from
+  2.02 to 1.27 against a measured 0.77, so the error is down by about a factor
+  of two-thirds and has not changed sign. What remains is a 2.4-fold spread in
+  the gain the four pools separately imply --
+  4.87 and 5.92 in the two dense fields, 2.72 and 2.43 in the two sparse ones
+  -- so a single fitted gain of 3.7 leaves the dense fields about twice too
+  low. That is a residual with a stated size, not a cancellation.
+
+  **The gain is fitted, and `docs/VALIDATION.md` says what that costs.** The
+  dialysis magnitude domain is calibration for it and no longer a test of it.
+  The spread above is what tests it, and the other domains stay held out.
+- **The organism is no longer pharmacologically inert to anything the corpus
+  can describe, and the four targets that took are new.** Twenty of the
+  corpus's eighty-three compounds used to engage nothing at all, 138 rows
+  between them. Widening the applicability gate would not have helped: for
+  eight of them the receptor did not exist. There is now a cyclooxygenase, in
+  both isoforms, an alpha-2-delta calcium channel subunit and a barbiturate
+  site distinct from the benzodiazepine one, which takes the model to 56
+  targets. Three compounds remain inert and two of them cannot be otherwise:
+  vehicle has no structure and neither does lithium, which is an ion. The
+  third is valproate, which needs targets this model does not have -- histone
+  deacetylase and the GABA transaminase -- and 5 rows depend on it.
+
+  Two of the new targets arrived below the floor of three annotated ligands
+  that the affinity model requires before it will build a process, which is a
+  floor worth having: two points cannot distinguish a trend from a
+  coincidence. Both were filled out with congeners and, more usefully, with
+  explicit inactives. GABA and vigabatrin are entered as non-binders at the
+  alpha-2-delta subunit and barbituric acid as a non-binder at the barbiturate
+  site, because the structure-activity line in both classes is sharp -- a
+  3-alkyl substitution on the amino-acid backbone, a 5,5-dialkyl substitution
+  on the ring -- and the molecules that sit just outside it are what stop the
+  model predicting that every small amino acid is a gabapentinoid.
+
+- **The barbiturate site is modelled as a separate population on the same
+  receptor, and that is a simplification with a known edge.** A benzodiazepine
+  raises the frequency of channel opening and cannot act without GABA, so its
+  effect saturates; a barbiturate prolongs the open state and at high
+  occupancy gates the channel directly, which is why one is survivable in
+  overdose and the other is not. Two populations capture the different
+  pharmacology and the different ceiling. What they do not capture is that the
+  two sites are on one channel, so the model will not reproduce the
+  interaction between them, and a benzodiazepine-barbiturate combination is
+  outside what it can say.
+
+- **The dorsal horn exists, and four things about it are weak enough to name.**
+  The pathway is new and it is the shallowest subsystem in the model, so the
+  places it will break are worth stating before anyone relies on it.
+
+  *The functional-affinity shift is the load-bearing assumption.* A circuit
+  effect is driven by a functional EC50 a hundredfold above the binding
+  constant, on the standard ground that a displacement assay reports affinity
+  for the high-affinity G-protein-coupled state. Without something of that
+  kind the engine cannot have a dose-response at all -- mu occupancy is 98 per
+  cent at the lowest morphine dose in the corpus -- but a single global factor
+  across every modulator is certainly too crude, and one hundred is the middle
+  of a range that spans ten to a thousand. What would settle it is a measured
+  occupancy and a measured effect at the same dose for any one of these
+  ligands.
+
+  *Two gains are fitted.* The spinal and supraspinal opioid gains are
+  calibrated against the morphine tail-flick series, so the analgesia
+  magnitude domain is calibration for them and not a test of them.
+
+  *The preparations are switches, not injuries.* Inflamed and nerve-injured
+  are each a single sensitisation number, set before dosing and held. There is
+  no carrageenan time course, no subunit upregulation with its own kinetics,
+  no loss of inhibitory interneurons, and no spread to the uninjured side. The
+  model therefore cannot say anything about how allodynia develops, only about
+  a drug given to an animal that already has it.
+
+  *Descending control is read from forebrain-declared pools.* The
+  noradrenaline and serotonin pools carry no region list, which in this model
+  means every site whose endogenous ligand they are, the spinal cord
+  included -- so the tone the dorsal horn reads is not a proxy. But it is one
+  pool for the whole of each, so spinal and forebrain monoamines rise and fall
+  together, and a drug that acted on one and not the other would be
+  misrepresented.
+
 - **Intrinsic clearance has no structural dependence, so the exposure scale
   does not discriminate between compounds.** Four exact rat clearance
   measurements plus five censored lower bounds cannot support a
@@ -301,7 +394,7 @@ Replace it with `--affinity-csv`; user rows are retagged `Evidence.MEASURED`
 and that propagates into the confidence the report assigns each step.
 
 Target coverage is uneven and visible: `panel_coverage()` reports how many
-ligands each of the 52 targets has, and a target with fewer than three gets no
+ligands each of the 56 targets has, and a target with fewer than three gets no
 model at all rather than a bad one.
 
 ## What has not been validated

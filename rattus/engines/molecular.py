@@ -241,6 +241,14 @@ class Interaction:
     mechanism: str      # agonist | partial_agonist | antagonist | inverse_agonist
                         # | uptake_blocker | releaser | channel_blocker
     releaser_efficacy: float
+    #: Measured EC50 for *releasing* this transporter's transmitter, in nM, or
+    #: zero when no release assay has been entered for this compound.  It is
+    #: not the binding constant and must not be derived from one: at a
+    #: monoamine transporter the two differ by one to two orders of magnitude,
+    #: because occupying a carrier and being carried through it are different
+    #: events with different concentration-responses.  Zero means the drive
+    #: has to fall back on occupancy, which the engine says out loud.
+    release_ec50_nM: float
     similarity: float   # nearest-neighbour Tanimoto in the training set
     confidence: Confidence
     evidence: Evidence
@@ -422,11 +430,13 @@ class MolecularEngine(BaseEngine):
             kon *= math.exp(-0.05 * cmp.desc.rotb)
             koff = kon * kd_M
             tau, tau_sd, mech, rel, notes, conf = self._efficacy(cmp, tgt, sim)
+            rel_ec50 = self._release_potency(cmp, tgt, rel, notes)
             out.append(
                 Interaction(
                     target=tgt, pKi=pki, pKi_sd=sd, KD_nM=kd_M * 1e9,
                     kon=kon, koff=koff, tau=tau, tau_sd=tau_sd,
-                    mechanism=mech, releaser_efficacy=rel, similarity=sim,
+                    mechanism=mech, releaser_efficacy=rel,
+                    release_ec50_nM=rel_ec50, similarity=sim,
                     confidence=conf,
                     evidence=Evidence.FITTED if sim > 0.6 else Evidence.DERIVED,
                     notes=notes,
@@ -434,6 +444,47 @@ class MolecularEngine(BaseEngine):
             )
         out.sort(key=lambda i: -i.pKi)
         return out[: self.max_targets]
+
+    @staticmethod
+    def _release_potency(cmp: Compound, target: str, releaser_efficacy: float,
+                        notes: list[str]) -> float:
+        """Measured EC50 for releasing, in nM, by exact compound name or zero.
+
+        Exact match only, deliberately.  Everything else in this engine is
+        inferred across chemical space by similarity, and a release potency is
+        the one quantity where that would be worse than refusing: the same
+        scaffold spans two orders of magnitude -- amphetamine releases dopamine
+        with an EC50 of 24.8 nM and fenfluramine, which is an amphetamine with
+        a trifluoromethyl and an N-ethyl, releases none at all below 10 uM --
+        so a neighbour's potency carries no information about this compound's.
+
+        Returning zero is a statement that the release concentration-response
+        has not been measured for this compound, and the note says so, because
+        the alternative the engine then falls back on -- occupancy at the
+        binding constant -- is known to put the drive in the wrong regime by
+        about seventy-fold for the compounds where both are known.
+        """
+        table = ref.RELEASE_EC50_nM.get(cmp.name, None)
+        if table is None:
+            for nm, row in ref.RELEASE_EC50_nM.items():
+                if nm.lower() == cmp.name.lower():
+                    table = row
+                    break
+        if releaser_efficacy <= 0.0:
+            return 0.0
+        if table is None or target not in table:
+            notes.append(
+                "no measured release EC50 for this compound at this "
+                "transporter; reverse transport is driven by binding "
+                "occupancy instead, which for the compounds where both are "
+                "known is about seventyfold too weak a potency")
+            return 0.0
+        ec50 = float(table[target])
+        notes.append(
+            f"release EC50 {ec50:.3g} nM, measured in rat synaptosomes; "
+            "reverse transport is driven by this and not by the binding "
+            "constant")
+        return ec50
 
     def _efficacy(self, cmp: Compound, target: str, sim: float):
         """Similarity-weighted inference of functional efficacy.

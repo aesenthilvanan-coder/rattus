@@ -22,7 +22,7 @@ from typing import Any, Literal
 
 import numpy as np
 
-from .chem import Compound
+from .chem import stable_hash32, Compound
 from .core.orchestrator import Invariant, Orchestrator, RunReport
 from .core.provenance import CausalTrace, Confidence, Evidence
 from .core.state import OrganismState
@@ -36,6 +36,7 @@ from .engines.genome import GenomeEngine
 from .engines.immune import ImmuneEngine
 from .engines.molecular import Interaction, MolecularEngine
 from .engines.neural import NeuralEngine
+from .engines.nociception import NociceptionEngine
 from .engines.pharmacokinetics import (
     Dose,
     PharmacokineticsEngine,
@@ -126,6 +127,16 @@ class CompoundSpec:
     measured_tau: dict[str, float] = field(default_factory=dict)
     #: inflammatory challenges delivered alongside, or instead of, a compound
     immune_challenges: list[ImmuneChallenge] = field(default_factory=list)
+    #: Nociceptive preparation: "naive", "inflamed" or "nerve_injury".
+    #:
+    #: It belongs to the experiment rather than to the drug, and it is not a
+    #: cosmetic label.  A gabapentinoid reverses nerve-injury allodynia and
+    #: does nothing to a naive tail flick; a cyclooxygenase inhibitor raises
+    #: an inflamed threshold and leaves a naive one alone.  Those
+    #: dissociations are the content of the analgesia literature, so a model
+    #: that ran one preparation would be scoring a different experiment from
+    #: the one each paper did.
+    nociceptive_preparation: str = "naive"
     note: str = ""
 
     @property
@@ -194,6 +205,7 @@ class SimulationResult:
     systemic: dict
     endocrine: dict
     immune: dict
+    nociception: dict
     ethogram: list[dict]
     behaviour: dict
     environment: dict
@@ -214,8 +226,8 @@ class SimulationResult:
 
     def endpoint(self, name: str) -> float | None:
         for bucket in (self.behaviour, self.systemic, self.endocrine,
-                       self.immune, self.exposure, self.cognition,
-                       self.environment):
+                       self.immune, self.nociception, self.exposure,
+                       self.cognition, self.environment):
             if isinstance(bucket, dict) and name in bucket:
                 v = bucket[name]
                 return float(v) if isinstance(v, (int, float)) else None
@@ -235,10 +247,10 @@ class VirtualRat:
         "molecular": ("pk", "receptor"),
         "cellular": ("pk", "receptor", "cellular", "genome"),
         "organ": ("pk", "receptor", "cellular", "genome", "neural", "systemic",
-                  "endocrine", "immune"),
+                  "endocrine", "immune", "nociception"),
         "integrated": ("pk", "receptor", "cellular", "genome", "neural", "systemic",
-                       "endocrine", "immune", "biomechanics", "environment",
-                       "sensory", "cognitive", "behaviour"),
+                       "endocrine", "immune", "nociception", "biomechanics",
+                       "environment", "sensory", "cognitive", "behaviour"),
     }
 
     def __init__(self, individual: Individual | None = None,
@@ -261,7 +273,12 @@ class VirtualRat:
         if spec.is_vehicle:
             return None, []
         cmp = self.molecular.register(spec.name, spec.smiles)
-        cmp.compound_id = f"RATTUS-CMP-{abs(hash(spec.smiles)) % 10**8:08d}"
+        # A stable hash, for the same reason the fingerprint uses one: a
+        # compound identifier that changes between processes is not an
+        # identifier.  This one appeared in run reports and in the cache keys
+        # that are meant to tell two runs apart.
+        cmp.compound_id = (
+            f"RATTUS-CMP-{stable_hash32(spec.smiles) % 10**8:08d}")
         inter = self.molecular.profile(cmp, rng=rng, sample=sample)
         if sample and rng is not None:
             # efficacy is drawn from its own, much wider, distribution
@@ -293,7 +310,8 @@ class VirtualRat:
                         KD_nM=10 ** (-pki) * 1e9, kon=kon,
                         koff=kon * 10 ** (-pki), tau=0.0, tau_sd=1.0,
                         mechanism="binding_only_unknown_efficacy",
-                        releaser_efficacy=0.0, similarity=1.0,
+                        releaser_efficacy=0.0, release_ec50_nM=0.0,
+                        similarity=1.0,
                         confidence=Confidence.MODERATE,
                         evidence=Evidence.MEASURED,
                         notes=["affinity supplied as a measurement"]))
@@ -362,6 +380,11 @@ class VirtualRat:
                 {"agent": c.agent, "dose_ug_per_kg": c.dose_ug_per_kg,
                  "at_hours": c.at_hours} for c in spec.immune_challenges])
             engines.append(imm)
+        noci = None
+        if "nociception" in want:
+            noci = NociceptionEngine(
+                receptor=rec, preparation=spec.nociceptive_preparation)
+            engines.append(noci)
         if "biomechanics" in want:
             bio = BiomechanicsEngine(body_mass_kg=bw,
                                      calibrate=config.calibrate_biomechanics)
@@ -399,7 +422,7 @@ class VirtualRat:
             ))
         handles = {"pk": pk, "receptor": rec, "cellular": cell, "genome": gen,
                    "neural": neu, "systemic": sysm, "endocrine": endo,
-                   "immune": imm, "biomechanics": bio,
+                   "immune": imm, "nociception": noci, "biomechanics": bio,
                    "environment": env, "sensory": sen, "cognitive": cog,
                    "behaviour": beh, "compound": cmp, "interactions": inter,
                    "disposition": disp, "doses": doses, "spec": spec}
@@ -478,6 +501,7 @@ class VirtualRat:
         systemic = h["systemic"].table(st, ctx) if h["systemic"] else {}
         endocrine = h["endocrine"].table(st, ctx) if h["endocrine"] else {}
         immune = h["immune"].table(st, ctx) if h["immune"] else {}
+        noci = h["nociception"].table(st, ctx) if h["nociception"] else {}
         behaviour = h["behaviour"].endpoints(st, ctx) if h["behaviour"] else {}
         ethogram = h["behaviour"].ethogram_summary(st) if h["behaviour"] else []
         environment = h["environment"].summary(st) if h["environment"] else {}
@@ -492,6 +516,14 @@ class VirtualRat:
             td, dd = st.trajectory("neural.transmitter")
             for k, pl in enumerate(h["neural"].pools):
                 ts[f"transmitter_{pl.name}_uM"] = dd[:, k].round(7).tolist()
+
+        if h["nociception"] is not None:
+            tn, dn = st.trajectory("noci.drive")
+            ts["noci_time_h"] = (tn / 3600.0).round(5).tolist()
+            for k, nm in enumerate(h["nociception"].DRIVES):
+                ts[f"noci_{nm}_drive"] = dn[:, k].round(6).tolist()
+            tsx, dsx = st.trajectory("noci.sensitisation")
+            ts["noci_sensitisation"] = dsx[:, 0].round(6).tolist()
 
         limiting = self._limiting_steps(ctx.trace, h)
         conf = ctx.trace.overall_confidence()
@@ -541,6 +573,7 @@ class VirtualRat:
             systemic=systemic,
             endocrine=endocrine,
             immune=immune,
+            nociception=noci,
             ethogram=ethogram,
             behaviour=behaviour,
             environment=environment,
