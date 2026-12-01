@@ -180,6 +180,13 @@ class ExperimentConfig:
     calibrate_biomechanics: bool = True
     observation_window_hours: tuple[float, float] | None = None
     check_invariants: bool = True
+    #: Reuse one LSODA integrator across macro intervals rather than
+    #: constructing one per interval.  On by default because the per-interval
+    #: construction retains about 2 MB it never returns, which is what stopped
+    #: whole-corpus passes completing; exposed so a test can compare the two
+    #: trajectories and so a run can opt out if the reused path ever declines
+    #: intervals.
+    reuse_integrator: bool = True
 
     @property
     def duration_s(self) -> float:
@@ -410,6 +417,7 @@ class VirtualRat:
             max_macro_dt=config.max_macro_dt,
             record_hz=config.record_hz,
             rtol=config.rtol,
+            reuse_integrator=config.reuse_integrator,
         )
         orc.sample_parameters(perturb=config.perturb_parameters)
         orc.initialise()

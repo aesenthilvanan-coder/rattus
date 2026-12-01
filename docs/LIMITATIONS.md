@@ -486,40 +486,97 @@ statistic that can be taken -- it would need the engine to run the task in
 the window. They are listed here rather than quietly read as if the interval
 had been honoured.
 
-## Every simulation leaks about three and a half gigabytes, in SciPy
+## Every simulation used to leak about six gigabytes, in SciPy (fixed)
+
+Kept because the measurement is the useful part, and because the first
+diagnosis prescribed a fix that would have made it worse.
 
 `solve_ivp(method="LSODA")` does not release the Fortran solver's work arrays.
-Isolated from this package entirely -- three thousand calls on a 165-state
-linear decay -- resident memory rises by 0.25 MB per call, linearly, and
-`gc.collect()` does not recover it; the same loop with `method="BDF"` leaks
-nothing measurable. The arrays are `rwork` in `scipy/integrate/_ode.py`, whose
-size is dominated by the dense Jacobian term, so the cost scales as the square
-of the state count: 230 KB per call at 165 states and 4.3 MB at 728.
+The arrays are `rwork` in `scipy/integrate/_ode.py`, sized
+`22 + (max_order_s + 4) * n + n * n` doubles, so the cost is dominated by the
+dense Jacobian term and scales as the square of the state count: about 2 MB
+per call at 728 states. `gc.collect()` does not recover it -- 2200 isolated
+calls retained 4.3 GB, of which an explicit collection returned 87 MB -- so it
+is not a reference cycle waiting on the collector. Under `tracemalloc` a
+540-interval run held **1081 live `rwork` blocks totalling 952 MB**, one pair
+per interval, every one still reachable.
 
-This package calls it once per macro event, which is a few thousand times per
-run, so it is the single largest memory cost in the system:
+Since the orchestrator restarts the solver at every macro event, a multi-hour
+run makes thousands of these calls, and this was the single largest memory
+cost in the system -- the reason the whole corpus could not be scored in one
+pass, and the reason a worker count above two or three was unsafe on a 16 GB
+machine.
 
-| run | states | wall | resident |
+The fix is one `scipy.integrate.ode` reused for the whole run, restarted
+between intervals by setting LSODA's ISTATE back to 1 in place
+(`Orchestrator._restart`). Measured per run, each in its own process:
+
+| run | states | intervals | before | after |
+|---|---|---|---|---|
+| cellular, 1 h, vehicle | 465 | 2160 | +3784 MB | +3 MB |
+| integrated, 140 min, haloperidol 0.5 mg/kg sc | 728 | 16800 | +6345 MB | +11 MB |
+
+A three-hundred-fold reduction, and about 4% faster rather than slower.
+
+**The restart has to be in place.** There are three ways to re-initialise, and
+the obvious one -- the documented public `set_initial_value` -- is *worse than
+the problem*, because it calls `lsoda.reset`, which is what allocates `rwork`.
+Measured over 2000 intervals at n=728, one strategy per process:
+
+| strategy | high-water |
+|---|---|
+| a new `solve_ivp` per interval | +6898 MB |
+| one `ode`, `set_initial_value` per interval | +7510 MB |
+| one `ode`, ISTATE set back to 1 in place | **+4 MB** |
+
+Switching solver was not the answer either: BDF on the same organ run had not
+finished in ten minutes against LSODA's 8.8 seconds.
+
+Two cautions attach to the fix. It reaches past SciPy's public API, so the
+layout it depends on is verified when the integrator is built and reuse
+disables itself with a note if a future SciPy moves ISTATE; `rattus` then uses
+more memory rather than producing a wrong trajectory, and a test breaks the
+layout deliberately to check that path. And **it changes run output slightly**:
+re-initialising in place and constructing a new integrator give different
+internal step sequences, so trajectories move by roughly what the tolerance
+permits -- about 1e-3 relative on the slowest-converging block (`cog.value`)
+and 2e-5 on an accumulating integral (`body.distance`). Both paths were
+measured against a tight-tolerance reference and are equally far from it, so
+this is slop the tolerance already allowed, not accuracy lost. It does mean a
+number quoted from a run before this change can differ in its third decimal
+from the same run after it.
+
+## The tolerance does not control the small compartments
+
+Found while checking the integrator change, and more consequential than it was.
+
+`atol` is set per block, and `pk.amount` carries one value, 1e-3, for all
+eighteen compartments. Two seconds after a 0.5 mg/kg subcutaneous dose those
+compartments span 1e-8 to 1e-3, so for the smaller ones the tolerance permits
+an absolute error far larger than the quantity itself:
+
+| compartment index | amount at t=2 s | atol | relative error permitted |
 |---|---|---|---|
-| organ, 40 min | ~450 | 8.8 s | 75 MB to 3.6 GB |
-| integrated, 12 min | 728 | 20 s | 75 MB to 3.6 GB |
-| integrated, 24 min | 728 | 34 s | stays at 3.6 GB |
+| 16 | 2.8e-8 | 1e-3 | 35000x |
+| 12 | 8.2e-5 | 1e-3 | 12x |
+| 5 | 2.8e-3 | 1e-3 | 0.36 |
 
-It plateaus rather than growing without bound inside one run, which is why
-runs complete at all, and the per-simulation process in `core.parallel` is
-what makes a sweep survivable: the leak dies with the process. **It is
-nonetheless the reason the whole corpus could not be scored in one pass
-before, and the reason a worker count above two or three is unsafe on a 16 GB
-machine.**
+Against a reference integration at `rtol=1e-11` the shipped settings are about
+**1e-2 relative** on those compartments -- a thousandfold worse than the
+`rtol=3e-5` the orchestrator asks for, because for these variables `atol`, not
+`rtol`, is binding. The error control is effectively absent where the drug has
+only just begun to distribute.
 
-Switching solver is not the answer: BDF on the same organ run had not finished
-in ten minutes against LSODA's 8.8 seconds, a factor of seventy or worse. The
-fix is to stop constructing a new integrator per macro event -- one
-`scipy.integrate.ode` object reused across the run, restarted after a
-mutating tick by setting LSODA's ISTATE back to one rather than by
-reallocating -- and it is the top performance item. It reaches into SciPy's
-internals, so it needs a guarded fallback to the current path and a test that
-the reused integrator gives the same trajectory.
+This is not specific to the reuse change; it is the same for both integrator
+paths, and it was invisible because nothing compared a run against a tighter
+one. It has not been fixed here: the correct `atol` for a compartment is a
+question about what amount is physically negligible for that compartment,
+which differs between a 2 g brain region and a whole-body plasma volume, and
+it should be derived from the compartment volume rather than guessed. Until
+then, early-time exposure in small compartments should be treated as
+order-of-magnitude. Whether it moves any corpus endpoint is unmeasured -- the
+relevant observations are mostly at tens of minutes, by which time the
+amounts are larger and `rtol` binds again.
 
 ## How to use the output responsibly
 

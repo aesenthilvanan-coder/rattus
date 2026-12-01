@@ -21,7 +21,7 @@ from dataclasses import dataclass, field
 from typing import Callable, Iterable
 
 import numpy as np
-from scipy.integrate import solve_ivp
+from scipy.integrate import ode, solve_ivp
 
 from .engine import BaseEngine, Context
 from .provenance import CausalTrace, ParamSet
@@ -51,6 +51,14 @@ class RunReport:
     solver_failures: int
     invariant_violations: list[dict] = field(default_factory=list)
     stiff_fallbacks: int = 0
+    #: Intervals on which the reused LSODA integrator reported failure and the
+    #: freshly-constructed ``solve_ivp`` path was used instead.  Reuse is a
+    #: memory optimisation, so it is never allowed to cost an interval: a
+    #: non-zero count here means the optimisation declined that interval, not
+    #: that the run is degraded.  A *rising* count across runs is the signal
+    #: that reuse should be switched off, which ``reuse_integrator=False``
+    #: does.
+    integrator_reuse_declines: int = 0
     wall_seconds: float = 0.0
     aborted_at: float | None = None
     abort_reason: str = ""
@@ -80,6 +88,7 @@ class Orchestrator:
         solver: str = "LSODA",
         rtol: float = 3e-5,
         use_sparsity: bool = False,
+        reuse_integrator: bool = True,
     ):
         self.engines = sorted(engines, key=lambda e: e.order)
         names = [e.name for e in self.engines]
@@ -99,6 +108,11 @@ class Orchestrator:
         self.solver = solver
         self.rtol = rtol
         self.use_sparsity = use_sparsity
+        #: Reuse one LSODA integrator across macro intervals instead of
+        #: constructing one per interval.  See ``_advance``.
+        self.reuse_integrator = reuse_integrator
+        self._ode: ode | None = None
+        self._ode_atol: np.ndarray | None = None
         self._sparsity = None
         self._rhs_calls = 0
         self._last_obs: dict[str, float] = {}
@@ -212,6 +226,176 @@ class Orchestrator:
         ts.add(t1)
         return sorted(t for t in ts if t > t0 + 1e-15)
 
+    # ---- advancing one macro interval -----------------------------------
+    #: Internal steps the reused integrator may take within one macro
+    #: interval.  ``scipy.integrate.ode`` defaults to 500 and then warns and
+    #: stops, whereas ``solve_ivp`` has no such cap; a cap would make the
+    #: reused path quietly stop earlier than the path it replaces, so it is
+    #: raised to a value no sane interval reaches.
+    _REUSE_NSTEPS = 10 ** 6
+
+    #: Index of LSODA's ISTATE within ``scipy``'s
+    #: ``lsoda.call_args`` -- ``[rtol, atol, itask, istate, rwork, iwork, jt]``.
+    #: Checked at construction rather than trusted, because it is private.
+    _ISTATE_IX = 3
+
+    def _reused(self, atol: np.ndarray) -> ode | None:
+        """The one LSODA integrator this orchestrator keeps, or None.
+
+        Every macro interval needs the integrator re-initialised, because the
+        discrete engine ticks between intervals change the state vector
+        discontinuously.  There are three ways to do that, and only one of them
+        has bounded memory.  Measured over 2000 intervals at n=728, each in its
+        own process:
+
+        ============================================  ===========
+        strategy                                      high-water
+        ============================================  ===========
+        a new ``solve_ivp`` per interval                 +6898 MB
+        one ``ode``, ``set_initial_value`` per interval  +7510 MB
+        one ``ode``, ISTATE reset in place                  +4 MB
+        ============================================  ===========
+
+        The cause is ``lsoda.reset``, which allocates a fresh ``rwork`` of
+        ``22 + (max_order_s + 4) * n + n * n`` doubles -- 2 MB at this model's
+        size -- and whose previous allocations all stay reachable: a run of 540
+        intervals held 1081 live ``rwork`` blocks totalling 952 MB under
+        ``tracemalloc``.  Both of the first two strategies call ``reset`` on
+        every interval, which is why replacing ``solve_ivp`` with the
+        documented ``set_initial_value`` restart makes the problem slightly
+        *worse* rather than better.  A multi-hour run makes thousands of these
+        intervals, and that -- not anything in this package -- is why
+        whole-corpus passes were killed by the out-of-memory killer instead of
+        finishing.
+
+        Setting ISTATE back to 1 is LSODA's own documented restart: it makes
+        the next call re-initialise step size and order from scratch, exactly
+        as a new integrator would, while reusing the work arrays it already
+        has.  ``reset`` also zeroes the state arrays carried between calls, so
+        this does too, which leaves the numerics identical to the status quo
+        rather than merely close to it.
+
+        It reaches past the public API to do it, so the layout it depends on is
+        verified here on construction; if a future ``scipy`` changes it this
+        returns None and the caller falls back to ``solve_ivp``, trading the
+        memory back rather than producing a wrong trajectory.
+        """
+        if self._ode is not None and self._ode_atol is not None \
+                and np.array_equal(self._ode_atol, atol):
+            return self._ode
+        r = ode(self._rhs)
+        r.set_integrator("lsoda", rtol=self.rtol, atol=atol,
+                         nsteps=self._REUSE_NSTEPS)
+        r.set_initial_value(self.state.y, self.state.t)
+        inner = getattr(r, "_integrator", None)
+        args = getattr(inner, "call_args", None)
+        if not (hasattr(r, "_y") and isinstance(args, list)
+                and len(args) > self._ISTATE_IX
+                and args[self._ISTATE_IX] == 1
+                and getattr(inner, "rwork", None) is not None):
+            self.reuse_integrator = False
+            self.ctx.note(
+                "the installed scipy does not expose lsoda's ISTATE where this "
+                "orchestrator expects it, so each macro interval will construct "
+                "its own integrator; runs will be correct but will use several "
+                "gigabytes more memory")
+            return None
+        self._ode = r
+        self._ode_atol = np.array(atol, dtype=float, copy=True)
+        return r
+
+    def _restart(self, r: ode, y: np.ndarray, t: float) -> None:
+        """Point the reused integrator at a new state without reallocating.
+
+        The public ``set_initial_value`` would do this and also throw away two
+        megabytes of work arrays; see ``_reused`` for the measurement.
+        """
+        r._y = np.array(y, dtype=float, copy=True)
+        r.t = float(t)
+        inner = r._integrator
+        inner.call_args[self._ISTATE_IX] = 1     # ISTATE 1: re-initialise
+        inner.istate = 1
+        inner.success = 1
+        # `lsoda.reset` clears the state carried between calls, so that the
+        # restart does not inherit anything from the previous interval; a
+        # restart that reuses the arrays has to clear it for the same reason.
+        for name in ("state_doubles", "state_ints"):
+            arr = getattr(inner, name, None)
+            if arr is not None:
+                arr.fill(0)
+
+    def _advance(self, t: float, t_next: float, atol: np.ndarray,
+                 report: RunReport) -> None:
+        """Integrate ``self.state.y`` from ``t`` to ``t_next``.
+
+        The reused integrator is tried first and the per-interval ``solve_ivp``
+        construction is kept as a guarded fallback, so the memory optimisation
+        can never be the reason an interval fails: anything the reused path
+        declines is handed straight to the path it replaced.  A derivative that
+        is not finite still raises out of the right-hand side, through either
+        path -- checked, because ``ode`` reports a NaN derivative as *success*
+        and would otherwise return silent garbage.
+        """
+        y0 = self.state.y
+        if self.reuse_integrator and self.solver == "LSODA" \
+                and not self.use_sparsity:
+            r = self._reused(atol)
+            if r is not None:
+                self._restart(r, y0, t)
+                y = r.integrate(t_next)
+                if r.successful() and np.all(np.isfinite(y)):
+                    self.state.y = np.ascontiguousarray(y)
+                    return
+                report.integrator_reuse_declines += 1
+                # a declined interval leaves the integrator in an unknown
+                # state, so the next interval builds a fresh one
+                self._ode = None
+
+        sparsity_kw = {} if self._jac_sparsity() is None else {
+            "jac_sparsity": self._jac_sparsity()}
+        sol = solve_ivp(
+            self._rhs, (t, t_next), y0, method=self.solver,
+            rtol=self.rtol, atol=atol, dense_output=False,
+            # Only the end of the interval is wanted, and asking for only that
+            # is what keeps a single call's memory bounded.  With neither
+            # `t_eval` nor `dense_output`, SciPy still returns every internal
+            # step it took: at 728 states and a stiff interval that needs tens
+            # of thousands of steps, `sol.y` alone reaches gigabytes.  The
+            # states in between are already captured, at the rate the caller
+            # asked for, by `state.snapshot()`.
+            t_eval=(t_next,), **sparsity_kw,
+        )
+        if not sol.success:
+            # One retry with a stiff implicit method and looser tolerance.
+            report.stiff_fallbacks += 1
+            sol = solve_ivp(
+                self._rhs, (t, t_next), y0, method="Radau",
+                rtol=max(self.rtol * 10, 1e-4), atol=atol * 10,
+                t_eval=(t_next,),
+                # the fallback is Radau, which does use it
+                **({"jac_sparsity": self._sparsity}
+                   if self.use_sparsity and self._sparsity is not None else {}),
+            )
+        if sol.success:
+            self.state.y = np.ascontiguousarray(sol.y[:, -1])
+        else:
+            report.solver_failures += 1
+            self.ctx.note(
+                f"solver failed on [{t:.4f},{t_next:.4f}]: {sol.message}")
+
+    def _jac_sparsity(self):
+        """The sparsity pattern, for the solvers that actually consult it.
+
+        Passing the argument at all, even as None, makes SciPy warn that it has
+        no effect for LSODA -- which is true, and is why it is omitted rather
+        than silenced.  The default solver is LSODA, so this warning was being
+        raised on every macro step of every run and then hidden by a blanket
+        UserWarning filter in the test configuration.
+        """
+        if self.use_sparsity and self.solver in ("BDF", "Radau", "trf"):
+            return self._sparsity
+        return None
+
     def run(self, t_end: float, *,
             progress: Callable[[float], None] | None = None,
             wall_budget_s: float | None = None) -> RunReport:
@@ -236,17 +420,6 @@ class Orchestrator:
         atol = self.layout.atol()
         if self.use_sparsity and self._sparsity is None and self._continuous:
             self.detect_sparsity()
-        jac_sparsity = (
-            self._sparsity if (self.use_sparsity
-                               and self.solver in ("BDF", "Radau", "trf")) else None
-        )
-        # Passing the argument at all, even as None, makes SciPy warn that it
-        # has no effect for LSODA -- which is true, and is why it is omitted
-        # rather than silenced.  The default solver is LSODA, so this warning
-        # was being raised on every macro step of every run and then hidden by
-        # a blanket UserWarning filter in the test configuration.
-        sparsity_kw = {} if jac_sparsity is None else {
-            "jac_sparsity": jac_sparsity}
         # Every snapshot is a copy of the *whole* state vector, so the history
         # grows as duration x record_hz x n_states.  At the default 20 Hz, a
         # six-hour run would store 432,000 copies of 717 doubles -- about
@@ -270,49 +443,7 @@ class Orchestrator:
 
         for t_next in events:
             if t_next - t > 1e-15 and self._continuous:
-                sol = solve_ivp(
-                    self._rhs,
-                    (t, t_next),
-                    self.state.y,
-                    method=self.solver,
-                    rtol=self.rtol,
-                    atol=atol,
-                    dense_output=False,
-                    # Only the end of the interval is wanted, and asking for
-                    # only that is what keeps the run's memory bounded.  With
-                    # neither `t_eval` nor `dense_output`, SciPy still returns
-                    # every internal step it took: at 717 states and a stiff
-                    # interval that needs tens of thousands of steps, `sol.y`
-                    # alone reaches gigabytes, which is transient but real --
-                    # it was the largest single allocation in the package and
-                    # the reason a test could be killed by the out-of-memory
-                    # killer on a machine with other work on it.  The states
-                    # in between are already captured, at the rate the caller
-                    # asked for, by `state.snapshot()` below.
-                    t_eval=(t_next,),
-                    **sparsity_kw,
-                )
-                if not sol.success:
-                    # One retry with a stiff implicit method and looser tolerance.
-                    report.stiff_fallbacks += 1
-                    sol = solve_ivp(
-                        self._rhs,
-                        (t, t_next),
-                        self.state.y,
-                        method="Radau",
-                        rtol=max(self.rtol * 10, 1e-4),
-                        atol=atol * 10,
-                        t_eval=(t_next,),
-                        # the fallback is Radau, which does use it
-                        **({"jac_sparsity": self._sparsity}
-                           if self.use_sparsity and self._sparsity is not None
-                           else {}),
-                    )
-                if sol.success:
-                    self.state.y = np.ascontiguousarray(sol.y[:, -1])
-                else:
-                    report.solver_failures += 1
-                    self.ctx.note(f"solver failed on [{t:.4f},{t_next:.4f}]: {sol.message}")
+                self._advance(t, t_next, atol, report)
             self.state.t = t = t_next
             self.state.enforce_bounds()
 

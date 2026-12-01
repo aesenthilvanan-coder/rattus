@@ -867,3 +867,149 @@ def test_the_recorded_trajectory_cannot_grow_without_bound():
         f"{len(orc.state.history)} snapshots kept")
     assert rep.record_hz_reduced, "a 10 kHz request should have been thinned"
     assert rep.effective_record_hz < 1e4
+
+
+def test_reused_integrator_is_no_less_accurate_than_the_path_it_replaces():
+    """The reused LSODA integrator must change memory, not the answer.
+
+    The criterion is deliberately *not* that the two paths agree to machine
+    precision.  They cannot: re-initialising LSODA in place and constructing a
+    new integrator produce different internal step sequences, so they differ by
+    roughly the error the tolerance permits -- which on this model is about
+    1e-3 relative on the slowest-converging blocks, not 1e-15.  Asserting
+    agreement would therefore either fail or, pinned loose enough to pass, say
+    nothing about accuracy at all.
+
+    What is actually required is that reuse costs no accuracy, so both paths
+    are measured against a tight-tolerance reference of the same interval and
+    the reused one must be no worse.  (Measured, both sit about 1e-2 from that
+    reference on the smallest compartments after a dose -- a real accuracy
+    limit of the tolerance settings, documented separately, and the same for
+    both paths.)
+    """
+    from scipy.integrate import solve_ivp
+
+    from rattus.core.orchestrator import Orchestrator, RunReport
+    from rattus.engines.pharmacokinetics import PharmacokineticsEngine
+
+    def orc_for(reuse: bool) -> Orchestrator:
+        eng = MolecularEngine()
+        cmp = eng.register("haloperidol", HALOPERIDOL)
+        disp = derive_disposition(cmp, measured_fu=0.08)
+        pk = PharmacokineticsEngine(cmp, disp, [Dose.mg_per_kg(0.5, cmp.mw)])
+        orc = Orchestrator([pk], max_macro_dt=2.0, record_hz=0.01,
+                           reuse_integrator=reuse)
+        orc.initialise()
+        return orc
+
+    def advance(orc: Orchestrator, n: int = 5) -> RunReport:
+        rep = RunReport(t_end=0.0, n_macro_steps=0, n_rhs_evals=0,
+                        solver_failures=0)
+        atol = orc.layout.atol()
+        t = orc.state.t
+        for _ in range(n):
+            orc._advance(t, t + 2.0, atol, rep)
+            t += 2.0
+            orc.state.t = t
+        return rep
+
+    base = orc_for(False)
+    y0 = base.state.y.copy()
+    reference = solve_ivp(base._rhs, (0.0, 10.0), y0, method="LSODA",
+                          rtol=1e-11, atol=base.layout.atol() * 1e-4,
+                          t_eval=(10.0,)).y[:, -1]
+
+    fresh_orc = orc_for(False)
+    advance(fresh_orc)
+    reused_orc = orc_for(True)
+    rep = advance(reused_orc)
+
+    # the reuse path must actually have been taken, or this proves nothing
+    assert rep.integrator_reuse_declines == 0
+    assert reused_orc._ode is not None, "the reused integrator was never built"
+
+    def worst_error(y):
+        return float(np.max(np.abs(y - reference)
+                            / np.maximum(np.abs(reference), 1e-30)))
+
+    fresh_err = worst_error(fresh_orc.state.y)
+    reused_err = worst_error(reused_orc.state.y)
+    assert reused_err <= fresh_err * 2 + 1e-12, (
+        f"reuse cost accuracy: {reused_err:.3e} against {fresh_err:.3e} "
+        "relative to a tight-tolerance reference")
+
+
+def test_reuse_falls_back_when_scipy_hides_its_internals():
+    """Reuse reaches past SciPy's public API, so it must notice when it cannot.
+
+    If a future SciPy moves LSODA's ISTATE, the orchestrator has to give the
+    memory back and keep the trajectory, not guess at the layout.  The check
+    is simulated here by breaking the layout the way a version change would.
+    """
+    from rattus.core.orchestrator import Orchestrator, RunReport
+    from rattus.engines.pharmacokinetics import PharmacokineticsEngine
+
+    eng = MolecularEngine()
+    cmp = eng.register("haloperidol", HALOPERIDOL)
+    disp = derive_disposition(cmp, measured_fu=0.08)
+    pk = PharmacokineticsEngine(cmp, disp, [Dose.mg_per_kg(0.5, cmp.mw)])
+    orc = Orchestrator([pk], max_macro_dt=2.0, record_hz=0.01,
+                       reuse_integrator=True)
+    orc.initialise()
+    orc._ISTATE_IX = 99          # as a SciPy that moved it would look
+
+    rep = RunReport(t_end=0.0, n_macro_steps=0, n_rhs_evals=0, solver_failures=0)
+    orc._advance(0.0, 2.0, orc.layout.atol(), rep)
+
+    assert orc.reuse_integrator is False, "reuse did not disable itself"
+    assert orc._ode is None
+    assert any("ISTATE" in n for n in orc.ctx.log), \
+        "the fallback happened silently"
+    # and the interval was still integrated, by the path reuse replaced
+    assert rep.solver_failures == 0
+    assert np.all(np.isfinite(orc.state.y))
+
+
+def test_reused_integrator_does_not_retain_the_solver_work_arrays():
+    """The point of the reuse is bounded memory, so measure it.
+
+    ``lsoda``'s ``rwork`` is ``22 + (max_order_s + 4) * n + n * n`` doubles, so
+    one allocation per macro interval dominates every other cost in the
+    system.  Counting live blocks under ``tracemalloc`` is far more stable
+    across machines than watching resident memory, which the operating system
+    is free to compress or page out under pressure -- that unreliability is
+    itself how this defect stayed misattributed.
+    """
+    import tracemalloc
+
+    from rattus.core.orchestrator import Orchestrator
+    from rattus.engines.pharmacokinetics import PharmacokineticsEngine
+
+    def rwork_bytes(reuse: bool) -> tuple[int, int]:
+        eng = MolecularEngine()
+        cmp = eng.register("haloperidol", HALOPERIDOL)
+        disp = derive_disposition(cmp, measured_fu=0.08)
+        pk = PharmacokineticsEngine(cmp, disp, [Dose.mg_per_kg(0.5, cmp.mw)])
+        orc = Orchestrator([pk], max_macro_dt=2.0, record_hz=0.01,
+                           reuse_integrator=reuse)
+        orc.initialise()
+        tracemalloc.start(12)
+        try:
+            rep = orc.run(1800.0)
+            held = sum(
+                s.size for s in tracemalloc.take_snapshot().statistics("traceback")
+                if any("_ode.py" in f.filename or "_ivp" in f.filename
+                       for f in s.traceback))
+        finally:
+            tracemalloc.stop()
+        return held, rep.n_macro_steps
+
+    fresh, steps = rwork_bytes(False)
+    reused, _ = rwork_bytes(True)
+
+    assert steps > 100, "too few macro intervals for the comparison to mean anything"
+    # the fresh path holds work arrays in proportion to the interval count;
+    # the reused path holds exactly one set, whatever the count
+    assert reused < fresh / 10, (
+        f"reuse held {reused/1e6:.1f} MB against {fresh/1e6:.1f} MB over "
+        f"{steps} macro intervals -- the work arrays are still accumulating")
