@@ -1201,3 +1201,137 @@ python scripts/run_suite.py                     # same, in bounded-memory chunks
 
 A reference case CSV needs: `compound,smiles,dose_mg_per_kg,route,
 endpoint_group,endpoint,expected,magnitude,source,note`.
+
+## The occupancy error splits into a systematic exposure bias and a 44x affinity spread
+
+`scripts/occupancy_decompose.py` had never run: it was killed by the solver
+leak every time. With the leak fixed it fits
+
+    log10(model Cu / occupancy-implied Cu) = a[compound] + b[target]
+
+over 112 usable rows, 30 compounds and 10 targets, with the target effects
+constrained to average zero -- a convention, so only the *spread* of `b` is a
+finding, not its level. Residual RMSE is **0.113 log10 units against 0.695
+unexplained**, so two effects account for most of the structure: the error
+really does decompose into something belonging to compounds and something
+belonging to targets.
+
+**Exposure: the model thinks the animal had more free drug than the occupancy
+allows, for 27 of 30 compounds.** Not scatter -- a near-universal bias, median
+about 5x:
+
+| | model Cu / implied Cu |
+|---|---|
+| morphine | 64.7x |
+| chlorpromazine, sulpiride, SCH-23390, clozapine | 13-21x |
+| citalopram, methylphenidate, amisulpride | 12-13x |
+| haloperidol, olanzapine, atomoxetine | 4.0-4.4x |
+| fluoxetine, risperidone | 2.9-3.1x |
+| amphetamine, ritanserin, fentanyl | 0.3-0.8x (the only three below 1) |
+
+**Affinity: a 44x spread in apparent in vivo potency**, SERT at 10.2x against
+D2 at 0.23x, with DAT 0.33x and D1 0.36x. A target reading above 1 has a KD
+too strong for what the occupancies imply.
+
+### D2 is right by cancellation, which is why it looked healthy
+
+The two effects multiply, and for the compound the corpus treats as its
+reference they very nearly cancel:
+
+    haloperidol at D2:  4.22x exposure  x  0.23x affinity  =  0.97x
+
+So haloperidol's D2 series -- six doses, the series the corpus calls "the
+cleanest possible test of the disposition model" -- is reproduced by a fourfold
+exposure over-estimate meeting a fourfold affinity under-estimate. The
+agreement is real and the mechanism behind it is not. This is exactly the
+failure the occupancy corpus was introduced to catch ("a model can match a
+behavioural curve with the wrong occupancy and a compensating gain"), and it
+was invisible for as long as the decomposition could not run.
+
+For the SSRIs the same two errors compound instead of cancelling --
+fluoxetine 3.09x x SERT 10.21x = 31x -- which is why the four worst scored
+observations in the whole corpus are SSRI SERT occupancies.
+
+**Nothing here has been fitted into the model.** Both numbers are needed
+before either can be acted on: correcting exposure alone would break the D2
+series that currently looks right.
+
+## Where the exposure bias is, and is not
+
+Predicted against the corpus's own measured rows, with no simulation
+(`scripts/kpuu_check` in the session scratchpad; the disposition model only):
+
+| quantity | n | geometric mean predicted/measured | spread (log10) | within 2x |
+|---|---|---|---|---|
+| Kp,uu brain | 17 | **1.00x** | 0.181 | 88% |
+| fu plasma | 14 | 1.45x | 0.536 | 57% |
+| systemic clearance | 9 | 0.79x | 0.314 | 44% |
+
+**Brain penetration is not the problem.** Kp,uu is unbiased and 88% of it
+lands within twofold, which is as good as the measurement. The worst single
+miss is haloperidol at 0.33x.
+
+**The free fraction is predicted poorly** -- a 3.4x spread, and valproate is
+48x out (predicted 0.969 against a measured 0.02, an acid the model treats as
+essentially unbound) -- but it is *overridden* by `FU_PLASMA_REFERENCE` for the
+fifteen compounds that have an entry, so it cannot explain the bias for those.
+
+**Clearance is under-predicted**, which raises exposure directly: 0.47x for
+haloperidol, 0.39x for clozapine, 0.31x for cocaine, 0.43x for ketamine, with
+only 44% within twofold. This is a genuine contributor.
+
+It is not the whole story. Haloperidol's clearance miss (2.1x too little
+clearance, so about 2.1x too much plasma exposure) meeting its Kp,uu miss (3x
+too little brain penetration, pushing brain exposure the other way) nets to
+below 1x, against the 4.22x the decomposition attributes to it. So a further
+contributor to the exposure term remains unidentified -- candidates are the
+absorption model at the subcutaneous route, the window statistic over which Cu
+is averaged, and the difference between the panel KD and the shifted
+functional affinity the decomposition reads. That is the next thing to chase,
+and it is now chaseable.
+
+## The corpus mostly predicts its own occupancy rows, and where it does not is informative
+
+`scripts/corpus_selfcheck.py` (new) uses no model at all:
+
+    Cu,brain = Cmax_plasma * (dose / dose_at_Cmax) * fu_plasma * Kp,uu
+    occupancy = Cu,brain / (Cu,brain + KD)
+
+Occupancy, Cmax, fu and Kp,uu are four separately entered measurement
+families, so where they agree across a dose range the corpus is triangulated.
+Mean signed error in occupancy units over 59 testable rows:
+
+| compound | mean error | rows | |
+|---|---|---|---|
+| cocaine | +0.00 | 4 | |
+| haloperidol | -0.04 | 10 | |
+| fluoxetine | +0.07 | 4 | |
+| clozapine | +0.10 | 14 | |
+| risperidone | -0.23 | 7 | the corpus contradicts itself |
+| sulpiride | +0.30 | 4 | the corpus contradicts itself |
+| olanzapine | -0.33 | 8 | the corpus contradicts itself |
+| morphine | +0.44 | 3 | the corpus contradicts itself |
+
+Cocaine reproduces to two decimal places across four doses and haloperidol
+across six, so the arithmetic is sound where the rows are right. Four
+compounds over-determine themselves and one of their own rows must be wrong --
+which matters more than a model error, because every model is scored against
+them. Risperidone's under-prediction has an obvious candidate in its
+equipotent metabolite, which the chain ignores by construction; the other
+three do not.
+
+**This is the strongest evidence available on the disputed fluoxetine fu.**
+With the corpus's own fu of 0.015, its Cmax and Kp,uu rows reproduce its SERT
+occupancy curve across a twentyfold dose range (0.35/0.42, 0.68/0.78,
+0.82/0.88, 0.90/0.94). With the 0.05 the simulation actually uses, they do
+not. Three measurement families independent of the occupancy rows cohere only
+at the lower value.
+
+It is still not sufficient, and the reason is worth stating: the chain
+constrains the **product** `fu * Kp,uu * Cmax`, not `fu` alone. The model's
+product is high by about 5x (fu 3.3x, Kp,uu 1.6x), and the product is what the
+occupancy curve validates. So the finding is that the model's free-drug
+product for fluoxetine is wrong by about fivefold -- not yet that `fu` is the
+factor at fault. Settling that needs one factor measured independently, and
+human protein binding (about 94% bound, fu about 0.06) points the other way,
+which is why no number has been changed.
