@@ -1013,3 +1013,83 @@ def test_reused_integrator_does_not_retain_the_solver_work_arrays():
     assert reused < fresh / 10, (
         f"reuse held {reused/1e6:.1f} MB against {fresh/1e6:.1f} MB over "
         f"{steps} macro intervals -- the work arrays are still accumulating")
+
+
+def test_no_physical_quantity_is_stored_twice_with_two_different_values():
+    """A quantity used by the model and scored against must be one number.
+
+    ``reference.FU_PLASMA_REFERENCE`` is handed to ``derive_disposition`` as a
+    measured override, so it is what the simulation runs on.  The
+    ``pk.fu_plasma`` corpus rows are what ``calibrate.fit_fu`` trains the fu
+    *prediction* on and what the scorecard scores that prediction against.
+    Because those are different code paths, a compound can be simulated at a
+    free fraction its own corpus row contradicts and no domain reports it --
+    which is how two entries came to disagree by a factor of three unnoticed.
+
+    This test does not demand that the disagreements be gone, because one of
+    them cannot responsibly be resolved from in-house numbers.  It demands
+    that the set of them not grow, and that each surviving one carry its
+    reason here.  Resolving one means deleting its entry, and the test then
+    requires that the values actually agree.
+    """
+    import rattus.data.reference as ref
+    from rattus.data.literature import pkinetics
+
+    #: compound -> why this one is still allowed to disagree
+    KNOWN_DISAGREEMENTS = {
+        "fluoxetine": (
+            "no measured rat fu is available: human plasma is about 94% bound "
+            "(fu about 0.06) and the only rat-specific figure is a predicted "
+            "0.087, both contradicting the corpus row of 0.015. Adopting the "
+            "corpus value would cut free drug 3.3x and erase most of the "
+            "model's SERT over-prediction, so it may not be adopted on "
+            "internal preference. Needs a primary measured rat value."),
+        "diazepam": (
+            "the corpus row (0.14) is right and the override (0.04) is wrong: "
+            "equilibrium dialysis in rat gives about 86% bound against 98.5% "
+            "in man. Not yet corrected because a whole-corpus pass was running "
+            "and changing the data a worker loads mid-pass would give "
+            "different runs different inputs."),
+    }
+
+    corpus_fu = {}
+    for name in dir(pkinetics):
+        value = getattr(pkinetics, name)
+        if not isinstance(value, list):
+            continue
+        for obs in value:
+            if getattr(obs, "endpoint", None) == "pk.fu_plasma":
+                compound = getattr(obs, "compound", None)
+                if compound is not None:
+                    corpus_fu[compound] = getattr(obs, "value", None)
+
+    shared = sorted(set(corpus_fu) & set(ref.FU_PLASMA_REFERENCE))
+    assert len(shared) >= 10, (
+        f"only {len(shared)} compounds found in both tables; this test has "
+        "stopped reading one of them")
+
+    disagreeing = {}
+    for compound in shared:
+        used = ref.FU_PLASMA_REFERENCE[compound]
+        scored = corpus_fu[compound]
+        if used is None or scored is None:
+            continue
+        # a fraction unbound is a measured physical property; the two tables
+        # should hold the same measurement, not two estimates of it
+        if abs(used - scored) > 0.15 * max(used, scored):
+            disagreeing[compound] = (used, scored)
+
+    unexpected = sorted(set(disagreeing) - set(KNOWN_DISAGREEMENTS))
+    assert not unexpected, (
+        "a new quantity is stored twice with two values: "
+        + ", ".join(f"{c}: simulation uses {disagreeing[c][0]}, corpus scores "
+                    f"{disagreeing[c][1]}" for c in unexpected))
+
+    resolved = sorted(set(KNOWN_DISAGREEMENTS) - set(disagreeing))
+    for compound in resolved:
+        used = ref.FU_PLASMA_REFERENCE[compound]
+        scored = corpus_fu[compound]
+        assert abs(used - scored) <= 0.15 * max(used, scored), (
+            f"{compound} was recorded as a known disagreement and now differs "
+            f"by a different amount ({used} against {scored}); update or "
+            "delete its entry in KNOWN_DISAGREEMENTS")
