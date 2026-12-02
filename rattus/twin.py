@@ -653,6 +653,15 @@ def read_pk(t, v, obs):
     if m == "fu_plasma":
         d = t.disposition or {}
         return _need(d.get("fu_plasma"), "unbound fraction")
+    if m == "fe_urine":
+        d = t.disposition or {}
+        cl_ren = d.get("CL_renal_mL_per_min")
+        cl_tot = d.get("CL_systemic_mL_per_min_per_kg")
+        if cl_ren is None or not cl_tot:
+            raise OutOfScope("no renal and systemic clearance to form fe")
+        # CL_renal is reported for the whole animal, CL_systemic per kg
+        bw = (t.individual or {}).get("body_weight_kg") or 0.25
+        return float(cl_ren) / bw / float(cl_tot)
     if m == "clearance":
         d = t.disposition or {}
         return _need(d.get("CL_systemic_mL_per_min_per_kg"),

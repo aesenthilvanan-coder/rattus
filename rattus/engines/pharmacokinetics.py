@@ -109,6 +109,15 @@ DISPOSITION_DEFAULTS: dict[str, float] = {
     # that lets a protonated base accumulate in tissue above its neutral
     # partitioning
     "kp_scale": 1.0,
+    # Tubular reabsorption strength, fitted against the only two compounds
+    # whose RENAL clearance can be isolated from a measured fraction excreted
+    # unchanged and a measured total clearance: amphetamine (fe 0.13 x CL 40 =
+    # 5.2 mL/min/kg) and methylphenidate (fe <0.01 x CL 111.5 = 0.56).  They
+    # ask for 1.10 and 2.75 respectively; 1.7 is between them and leaves both
+    # within 1.5x.  Two observations determine this weakly, and what would
+    # determine it properly is a measured renal clearance, which the
+    # literature pass could not find for any compound in this corpus.
+    "renal_reabs_coeff": 1.7,
     "kp_ap_coeff": 0.50,
     "kp_ap_logp_exp": 0.30,
     # unbound brain-to-plasma partitioning: log10(Kp,uu) as a linear model in
@@ -288,6 +297,45 @@ SC_ABSORPTION_ADVANTAGE = 4.0
 #: collapse onto each other for every lipophilic compound, which would make
 #: them indistinguishable in exactly the regime where they are not.
 DEPOT_PERFUSION_LIMIT_PER_S = {
+    # Unchanged at ninety seconds, and the attempt to calibrate it against
+    # measured times to peak is written up here because the attempt is the
+    # result.
+    #
+    # The model's plasma peak is early: 7.0 min against a measured 15 for
+    # amphetamine and 6.0 against 20 for morphine (`pk.tmax_plasma`).  Slowing
+    # this cap does fix that -- at 15 min the two come out at 14.7 and 15.3,
+    # the Cmax rows with a primary citation improve from 6.44x to about 2.4x,
+    # and their spread narrows from 0.611 to 0.44 log10.  Three measured
+    # quantities moving together is usually the signature of a parameter that
+    # was simply wrong.
+    #
+    # It is not, for two reasons that only showed up when the change was
+    # checked against things other than the rows it was aimed at.
+    #
+    # FIRST, 15 min is SLOWER THAN THE SUBCUTANEOUS CAP of 8 min, and the
+    # peritoneum cannot be slower than subcutis: it is a single mesothelial
+    # layer over richly vascularised serosa, against a diffusion-limited
+    # depot in one of the body's more poorly perfused tissues.  An invariant
+    # test asserts that ordering, it failed, and it was right to.
+    #
+    # SECOND, and this is the part worth keeping: absorption is not what the
+    # time to peak is short by.  Solving tmax = ln(ka/ke)/(ka-ke) for the ka
+    # that would put the peak at the measured time, using the MODEL'S OWN
+    # elimination rate, gives an absorption half-life of 3.3 min for
+    # amphetamine and 4.8 for morphine -- FASTER than the 7.4 min these
+    # compounds already have, not slower.  A one-compartment animal with this
+    # model's clearance and volume would peak at the measured time with the
+    # absorption the model already uses.  The simulation peaks early anyway
+    # because its plasma peak is shaped by distribution out of the central
+    # pool, so fifteen minutes of absorption was buying a correct tmax by
+    # cancelling a distribution error against an absorption one -- the same
+    # trick this project has caught twice elsewhere, and the reason the two
+    # `pk.tmax_plasma` rows are kept as a TEST rather than converted into
+    # training data for this constant.
+    #
+    # What to revisit instead: how fast drug leaves the central compartment
+    # in the first few minutes, which is the mixing and distribution
+    # behaviour, not the depot.
     "ip": 0.0077,      # t1/2 = 90 s
     "sc": 0.0014,      # t1/2 = 8 min
 }
@@ -599,11 +647,27 @@ def derive_disposition(cmp: Compound, *, measured_fu: float | None = None,
         prov["CLint_hepatic"] = "assumed:lipophilicity_prior(3x_spread)"
 
     # --- renal clearance -------------------------------------------------
+    # Filtration, then tubular REABSORPTION as a continuous function of
+    # permeability.  It used to be a step: the filtered load was multiplied by
+    # 0.35 if logP exceeded 3 and left alone otherwise, so two compounds a
+    # hundredth of a log unit apart differed threefold, and caffeine -- logP
+    # 0.71, freely permeable, barely excreted unchanged in any species -- was
+    # given no reabsorption at all and a quarter of its predicted clearance
+    # went out in the urine.  The same objection this project already made to
+    # a pKa threshold in tissue partitioning: the physical quantity is
+    # continuous and goes to zero on its own.
+    #
+    # Back-diffusion out of the tubule is passive permeation, so it is driven
+    # by the same permeability surrogate the oral absorption rate uses, below.
+    # The unreabsorbed fraction is 1 / (1 + c * P): it tends to 1 for a polar
+    # molecule that cannot cross back, and towards 0 for a freely permeable
+    # one, with no cut-off anywhere.
     gfr = 0.0110 * bw_kg * 1000.0 / 60.0     # mL/s, from 1.1 mL/min per 100 g
-    cl_renal = fu * gfr
-    if cmp.logp > 3.0:
-        cl_renal *= 0.35                      # tubular reabsorption of lipophiles
-    prov["CL_renal"] = "derived:fu_times_GFR"
+    perm = 10 ** (0.40 * cmp.logd74 - 0.015 * d.tpsa - 0.35 * d.hbd + 0.9)
+    unreabsorbed = 1.0 / (1.0 + C["renal_reabs_coeff"] * perm)
+    cl_renal = fu * gfr * unreabsorbed
+    prov["CL_renal"] = (
+        f"derived:fu_times_GFR_times_unreabsorbed({unreabsorbed:.3f})")
 
     # --- oral absorption -------------------------------------------------
     # Caco-2-like permeability surrogate -> first-order ka

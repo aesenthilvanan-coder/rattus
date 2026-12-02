@@ -1,5 +1,5 @@
 {
- "dataset": "97 measured rat pharmacokinetic observations from the in vivo corpus",
+ "dataset": "103 measured rat pharmacokinetic observations from the in vivo corpus",
  "coefficients": {
   "fu_icpt_base": 0.7029606653687096,
   "fu_slope_base": 0.0,
@@ -8,6 +8,7 @@
   "fu_slope_acid": 0.75,
   "fu_slope_acid_logp": 0.0,
   "kp_scale": 1.0,
+  "renal_reabs_coeff": 1.7,
   "kp_ap_coeff": 0.5,
   "kp_ap_logp_exp": 0.3,
   "kpuu_icpt": 0.31918786917428943,
@@ -18,27 +19,27 @@
   "kpuu_hba": 0.0,
   "kpuu_mw100": 0.0,
   "kpuu_pgp": -1.1777082973067996,
-  "clint_icpt": 1.4938985142161305,
-  "clint_logp": 0.49057024876843003,
+  "clint_icpt": 1.6005221302462136,
+  "clint_logp": 0.4631245716784263,
   "clint_tpsa": 0.0
  },
  "loo": {
   "fu": 0.48573402350431366,
   "kpuu": 0.2307603228605476,
   "kp": 0.4959092667132159,
-  "clint": 0.6894663580343744
+  "clint": 0.6352727807780952
  },
  "train": {
   "fu": 0.4195513603978998,
   "kpuu": 0.1810227543649053,
   "kp": 0.38255983638253593,
-  "clint": 0.5382897883599261
+  "clint": 0.4920079360425285
  },
  "prior": {
   "fu": 0.5858009521517047,
   "kpuu": 0.36382198743911137,
   "kp": 0.38255983638253593,
-  "clint": 1.1905877573410306
+  "clint": 1.2067784754614164
  },
  "n": {
   "fu": 15,
@@ -354,46 +355,46 @@
   {
    "name": "clint",
    "coefficients": {
-    "clint_icpt": 1.4938985142161305,
-    "clint_logp": 0.49057024876843003,
+    "clint_icpt": 1.6005221302462136,
+    "clint_logp": 0.4631245716784263,
     "clint_tpsa": 0.0
    },
    "n": 11,
-   "train_rmse": 0.5382897883599261,
-   "loo_rmse": 0.6894663580343744,
+   "train_rmse": 0.4920079360425285,
+   "loo_rmse": 0.6352727807780952,
    "loo_predictions": {},
    "observed": {
-    "amphetamine": 1.936,
-    "caffeine": 1.019,
+    "amphetamine": 2.058,
+    "caffeine": 1.306,
     "clozapine (>=)": 3.214,
     "cocaine (>=)": 3.001,
-    "donepezil": 3.412,
-    "fluoxetine": 2.664,
+    "donepezil": 3.417,
+    "fluoxetine": 2.685,
     "haloperidol (>=)": 3.891,
     "ketamine (>=)": 3.143,
     "methylphenidate (>=)": 3.039,
     "morphine (>=)": 2.919,
-    "sulpiride": 1.238
+    "sulpiride": 1.246
    },
    "dropped": {},
    "bounds": {
-    "clozapine": "flow-limited: blood clearance 45 is at or above hepatic blood flow 45 mL/min/kg, so the well-stirred inversion is singular; entered as a lower bound on intrinsic clearance rather than dropped",
-    "cocaine": "flow-limited: blood clearance 187 is at or above hepatic blood flow 45 mL/min/kg, so the well-stirred inversion is singular; entered as a lower bound on intrinsic clearance rather than dropped",
+    "clozapine": "flow-limited: blood clearance 48 is at or above hepatic blood flow 45 mL/min/kg, so the well-stirred inversion is singular; entered as a lower bound on intrinsic clearance rather than dropped",
+    "cocaine": "flow-limited: blood clearance 190 is at or above hepatic blood flow 45 mL/min/kg, so the well-stirred inversion is singular; entered as a lower bound on intrinsic clearance rather than dropped",
     "haloperidol": "flow-limited: blood clearance 49 is at or above hepatic blood flow 45 mL/min/kg, so the well-stirred inversion is singular; entered as a lower bound on intrinsic clearance rather than dropped",
-    "ketamine": "flow-limited: blood clearance 80 is at or above hepatic blood flow 45 mL/min/kg, so the well-stirred inversion is singular; entered as a lower bound on intrinsic clearance rather than dropped",
-    "methylphenidate": "flow-limited: blood clearance 92 is at or above hepatic blood flow 45 mL/min/kg, so the well-stirred inversion is singular; entered as a lower bound on intrinsic clearance rather than dropped",
-    "morphine": "flow-limited: blood clearance 55 is at or above hepatic blood flow 45 mL/min/kg, so the well-stirred inversion is singular; entered as a lower bound on intrinsic clearance rather than dropped"
+    "ketamine": "flow-limited: blood clearance 81 is at or above hepatic blood flow 45 mL/min/kg, so the well-stirred inversion is singular; entered as a lower bound on intrinsic clearance rather than dropped",
+    "methylphenidate": "flow-limited: blood clearance 97 is at or above hepatic blood flow 45 mL/min/kg, so the well-stirred inversion is singular; entered as a lower bound on intrinsic clearance rather than dropped",
+    "morphine": "flow-limited: blood clearance 58 is at or above hepatic blood flow 45 mL/min/kg, so the well-stirred inversion is singular; entered as a lower bound on intrinsic clearance rather than dropped"
    },
    "scale": "log10(CLint uL/min/mg); 5 exact + 6 lower bounds; clint_icpt + clint_logp",
-   "before_rmse": 1.1905877573410306,
+   "before_rmse": 1.2067784754614164,
    "chosen": "clint_icpt + clint_logp",
    "attempts": [
     {
      "terms": [
       "clint_icpt"
      ],
-     "train_rmse": 0.8624,
-     "loo_rmse": 0.9486,
+     "train_rmse": 0.8041,
+     "loo_rmse": 0.8845,
      "rejected_for_sign": []
     },
     {
@@ -401,8 +402,8 @@
       "clint_icpt",
       "clint_logp"
      ],
-     "train_rmse": 0.5383,
-     "loo_rmse": 0.6895,
+     "train_rmse": 0.492,
+     "loo_rmse": 0.6353,
      "rejected_for_sign": []
     },
     {
@@ -411,8 +412,8 @@
       "clint_logp",
       "clint_tpsa"
      ],
-     "train_rmse": 0.5347,
-     "loo_rmse": 0.7512,
+     "train_rmse": 0.4844,
+     "loo_rmse": 0.7147,
      "rejected_for_sign": []
     }
    ]

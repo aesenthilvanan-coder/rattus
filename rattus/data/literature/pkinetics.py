@@ -53,6 +53,24 @@ _fu = row(endpoint="pk.fu_plasma", units="fraction", basis="absolute",
 _cl = row(endpoint="pk.clearance", units="mL/min/kg", basis="absolute",
           route="iv", window_min=(0.0, 480.0), strain="Sprague-Dawley",
           n=4, source=_SRC)
+#: Fraction of a dose excreted in urine as UNCHANGED parent drug.
+#:
+#: The observable that constrains tubular reabsorption, which this model
+#: handled with a hard lipophilicity cut-off: renal clearance was the unbound
+#: fraction times glomerular filtration, multiplied by 0.35 only if logP
+#: exceeded 3.  Two compounds a hundredth of a log unit apart therefore
+#: differed threefold, and caffeine -- logP 0.71, freely permeable, barely
+#: excreted unchanged in any species -- got no reabsorption at all and a
+#: quarter of its predicted clearance going out in the urine.
+#:
+#: These rows mix two things and that has to be said: fe is renal clearance
+#: divided by TOTAL clearance, so a compound with large metabolic clearance
+#: has a small fe whatever its reabsorption does.  Ibuprofen's zero is mostly
+#: metabolism, not back-diffusion.  What the set constrains is the renal leg
+#: in combination with the rest of the model, which is also how it is scored.
+_fe = row(endpoint="pk.fe_urine", units="fraction", basis="absolute",
+          window_min=(0.0, 1440.0), evidence=Evidence.MEASURED, n=4)
+
 _vss = row(endpoint="pk.vss", units="L/kg", basis="absolute",
            route="iv", window_min=(0.0, 480.0), evidence=Evidence.MEASURED,
            n=4)
@@ -430,5 +448,59 @@ _F_ORAL = flatten(
     series(_f, [2.0], [0.90], compound="donepezil"),
 )
 
+_FE = flatten(
+    # The high-fe anchor: a zwitterionic amino acid analogue that the tubule
+    # does not take back.  "Renal elimination was up to 99.8% in rats" and
+    # "in rats, biotransformation is only minor".
+    series(_fe, [10.0], [0.998], compound="gabapentin", route="iv",
+           citation="Vollmer KO, von Hodenberg A, Kolle EU. Pharmacokinetics "
+                    "and metabolism of gabapentin in rat, dog and man. "
+                    "Arzneimittelforschung 1986;36(5):830-839. PMID 3730018",
+           source="Vollmer et al. 1986"),
+    series(_fe, [10.0], [0.66], compound="atenolol", route="iv",
+           citation="Bamfo NO, Hosey-Cojocari C, Benet LZ, Pearson JT. "
+                    "Examination of urinary excretion of unchanged drug in "
+                    "humans and preclinical animal models. Pharm Res "
+                    "2021;38:1139-1156. DOI 10.1007/s11095-021-03062-4",
+           source="Bamfo et al. 2021 Table I (rat fe, from iv studies only)",
+           note="rat 66%, against human 94% and dog 83% in the same table"),
+    series(_fe, [10.0], [0.13], compound="amphetamine", route="po",
+           citation="Dring LG, Smith RL, Williams RT. The metabolic fate of "
+                    "amphetamine in man and other species. Biochem J "
+                    "1970;116(3):425-435. DOI 10.1042/bj1160425",
+           source="Dring et al. 1970 (oral 10 mg/kg, 24 h urine)",
+           note="13% of dose as unchanged amphetamine; the main rat "
+                "metabolite is conjugated 4-hydroxyamphetamine at 60%. "
+                "Amphetamine's renal excretion is pH-dependent and this "
+                "study does not report urine pH, so the row carries that "
+                "uncertainty"),
+    series(_fe, [5.0], [0.005], compound="methylphenidate", route="po",
+           citation="Egger H, Bartlett F, Dreyfuss R, Karliner J. Metabolism "
+                    "of methylphenidate in dog and rat. Drug Metab Dispos "
+                    "1981;9(5):415-423",
+           source="Egger et al. 1981",
+           note="the paper says 'less than 1% of the dose was excreted as "
+                "unchanged drug', so this is an UPPER BOUND entered at half "
+                "of it; 63% of the dose came back in urine as total "
+                "radioactivity, 35-40% of it as ritalinic acid"),
+    series(_fe, [10.0], [0.0015], compound="naproxen", route="po",
+           citation="Sugawara Y, Fujihara M, Miura Y, Hayashida K, Takahashi "
+                    "T. Studies on the fate of naproxen II. Metabolic fate in "
+                    "various animals and man. Chem Pharm Bull "
+                    "1978;26(11):3312-3321. DOI 10.1248/cpb.26.3312",
+           source="Sugawara et al. 1978",
+           note="unchanged naproxen was 0.2% of the urinary radioactivity "
+                "and total urinary excretion was 74.7% of the dose, so about "
+                "0.15% of the dose; human unchanged is 1.3% of dose"),
+    series(_fe, [10.0], [0.001], compound="ibuprofen", route="iv",
+           citation="Bamfo NO et al. Pharm Res 2021;38:1139-1156. "
+                    "DOI 10.1007/s11095-021-03062-4",
+           source="Bamfo et al. 2021 Table I",
+           note="the table gives rat 0%, entered at 0.001 because a fraction "
+                "of exactly zero cannot be scored on a log scale and the "
+                "measurement cannot distinguish zero from a tenth of a per "
+                "cent. Mostly metabolism rather than reabsorption"),
+)
+
 OBSERVATIONS = flatten(_CMAX, _TMAX, _THALF, _KPUU, _KP_TOTAL, _FU, _CL,
-                       _VSS, _F_ORAL)
+                       _VSS, _FE, _F_ORAL)

@@ -1718,6 +1718,14 @@ disagreeing by an order of magnitude.
 
 ### Slowing intraperitoneal absorption was tried and makes the fit worse
 
+> **SUPERSEDED, and in both directions.** This sweep was run against the
+> uncorrected Cmax rows and the old calibration, and against those it did look
+> like a knob that shifts the mean without narrowing the spread. Re-run against
+> the rows that have a primary citation, it narrows the spread and fixes the
+> time to peak -- and was still reverted, for reasons neither sweep could see.
+> Read "The intraperitoneal absorption cap: calibrated, then put back" at the
+> end of this document instead of this section.
+
 The absorption cap is the one knob that would raise every lipophilic base's
 peak while sparing a compound distributed in body water, so it was swept
 directly: the ip perfusion limit was set to absorption half-lives of 1.5 (as
@@ -1952,3 +1960,137 @@ error on a branch that cannot be fitted until there are at least four acidic
 rows. Twelve acidic structures are in the corpus and none of the others has a
 measured `fu`. Collecting those is worth more than any re-selection of terms
 for the bases, and it will change which terms win anyway.
+
+## The intraperitoneal absorption cap: calibrated, then put back
+
+Two sections above record that slowing the ip absorption cap "makes the fit
+worse". That conclusion was drawn against the wrong rows and the old
+calibration, and it does not survive either correction -- so the cap was
+calibrated against the corpus's two measured times to peak, and then the
+change was reverted. The attempt is the result, so it is written up rather
+than deleted.
+
+**What the calibration found.** The model's plasma peak is early: 7.0 min
+against a measured 15 for amphetamine, 6.0 against 20 for morphine.
+
+| ip absorption t1/2 | tmax vs measured | cited Cmax | spread (log10) | caffeine |
+|---|---|---|---|---|
+| **1.5 min (shipped)** | 0.37x | 6.44x | 0.611 | 1.09x |
+| 8 min | 0.48x | 3.58x | 0.449 | 0.45x |
+| 15 min | 0.87x | ~2.4x | ~0.44 | ~0.31x |
+| 20 min | 1.09x | 2.12x | 0.441 | 0.27x |
+
+Three measured quantities moving together -- the mean, the spread, and the
+time to peak -- is usually the signature of a parameter that was simply wrong,
+and on that evidence the cap was set to 15 minutes.
+
+**Then two checks it was not aimed at said no.**
+
+**It made the peritoneum slower than subcutis.** The subcutaneous cap is 8
+minutes. A single mesothelial layer over richly vascularised serosa cannot
+absorb more slowly than a diffusion-limited depot in one of the body's poorest
+perfused tissues, an invariant test asserts that ordering, and it failed.
+
+**And absorption is not what the time to peak is short by.** Solving
+`tmax = ln(ka/ke)/(ka-ke)` for the absorption rate that would put the peak at
+the measured time, using the model's OWN elimination rate and volume, gives an
+absorption half-life of **3.3 min for amphetamine and 4.8 for morphine** --
+faster than the 7.4 min those compounds already have, not slower. A
+one-compartment animal with this model's clearance and volume would peak at
+the measured time with the absorption the model already uses. The simulation
+peaks early anyway, because its plasma peak is shaped by how fast drug leaves
+the central pool. Fifteen minutes of absorption bought a correct `tmax` by
+cancelling a distribution error against an absorption one.
+
+So the cap stays at ninety seconds, the two `pk.tmax_plasma` rows stay a TEST
+rather than becoming training data for it, and the model's early peak is
+recorded as a distribution defect: **what to revisit is how fast drug leaves
+the central compartment in the first minutes, not the depot.** The Cmax
+improvements this session are real and came from elsewhere -- corrected
+unbound fractions and the refit -- not from this.
+
+One more thing the attempt established, because it was checked: at a 15-minute
+cap amphetamine's striatal dopamine peak moves from 22.7 to 30.3 min against a
+measured window of 20-30, and its peak fold rises from 3.26x to 3.94x. So the
+dopamine time course is a real constraint on any future change to this
+constant, and it is nearly saturated already.
+
+
+## Tubular reabsorption: a threshold replaced by a mechanism, and what it fixed
+
+Renal clearance was the unbound fraction times glomerular filtration,
+multiplied by 0.35 **if logP exceeded 3** and left alone otherwise. Two
+objections, and this project had already made the second one about a different
+parameter:
+
+A step at logP 3 makes two compounds a hundredth of a log unit apart differ
+threefold in renal clearance. And it is the wrong variable: caffeine's logP is
+0.71, it crosses every membrane freely, and almost no species excretes it
+unchanged -- yet the step gave it no reabsorption at all, so a quarter of its
+predicted clearance went out in the urine.
+
+Back-diffusion out of the tubule is passive permeation, so it is now driven by
+the same permeability surrogate the oral absorption rate uses, with no cut-off
+anywhere:
+
+    unreabsorbed = 1 / (1 + c * P),   P = 10^(0.40 logD - 0.015 TPSA - 0.35 HBD + 0.9)
+
+It tends to 1 for a molecule that cannot cross back and towards 0 for a freely
+permeable one.
+
+**The corpus now measures the quantity that constrains it.** Six
+`pk.fe_urine` rows -- the fraction of a dose excreted unchanged -- spanning
+three orders of magnitude, each with its citation:
+
+| compound | logP | measured fe | source |
+|---|---|---|---|
+| gabapentin | 0.08 | **0.998** | Vollmer et al. 1986 |
+| atenolol | 0.16 | **0.66** | Bamfo et al. 2021, Pharm Res 38:1139 |
+| amphetamine | 1.46 | **0.13** | Dring et al. 1970, Biochem J 116:425 |
+| methylphenidate | 2.14 | **<0.01** | Egger et al. 1981 |
+| naproxen | 2.62 | **0.0015** | Sugawara et al. 1978 |
+| ibuprofen | 2.53 | **~0** | Bamfo et al. 2021 |
+
+Before the change the model's predictions spanned 0.026 to 0.300 against a
+measured 0.001 to 0.998: it compressed a thousandfold range into elevenfold,
+and was wrong in both directions at once. After:
+
+| compound | before | after |
+|---|---|---|
+| amphetamine | 1.4x | **1.0x** |
+| methylphenidate | 16.4x | **3.6x** |
+| ibuprofen | 26.1x | 13.4x |
+| naproxen | 122.1x | 77.0x |
+| gabapentin | 0.3x | 0.3x |
+| atenolol | 0.4x | 0.3x |
+| **geometric mean** | **4.55x** | **2.62x** |
+
+**The coefficient is fitted on two observations and that is stated rather than
+dressed up.** fe is renal clearance divided by TOTAL clearance, so it mixes
+reabsorption with metabolism; only amphetamine and methylphenidate have both a
+measured fe and a measured total clearance, which is what isolates the renal
+leg (5.2 and 0.56 mL/min/kg). They ask for coefficients of 1.10 and 2.75, and
+1.7 sits between them leaving both within 1.5x. What would determine this
+properly is a measured renal clearance, and the literature pass found none for
+any compound in this corpus.
+
+**The residual is diagnosable, which is the point of scoring it.** Gabapentin
+and atenolol do not move, because their fe is low for a different reason: the
+model gives them metabolic clearance they do not have -- gabapentin is
+"nearly exclusively eliminated via the kidneys" with "only minor"
+biotransformation, and the model's intrinsic-clearance prior does not know
+that. Naproxen's 77x is the acid branch of the `fu` fit, which still holds a
+textbook prior because only two measured acids exist; it over-estimates
+naproxen's free fraction, which inflates its filtered load. Both residuals
+point at defects already named elsewhere in this document rather than at the
+reabsorption term.
+
+### What it did to clearance overall
+
+Across all eleven measured `pk.clearance` rows: geometric mean 0.74x, spread
+0.331 log10, **64 per cent within twofold** against 44 per cent before this
+session. Caffeine's renal share falls from 23 per cent of its clearance to 6,
+and its total clearance from 33.3 to 29.0 mL/min/kg against a measured 16 --
+the rest of that miss is hepatic and still open. The two largest
+under-predictions left are cocaine (0.14x) and methylphenidate (0.38x), which
+are the two esters whose tissue hydrolysis this model names as absent.
