@@ -189,6 +189,49 @@ def test_base_pka_of_real_drugs_is_not_systematically_overpredicted():
     assert max(others) < 2.0, errs
 
 
+def test_a_hydrolysable_ester_is_told_apart_from_an_acid_and_a_carbamate():
+    """The structural test behind the plasma-esterase clearance route.
+
+    Rat plasma hydrolyses an ester fast enough that a measured clearance can
+    exceed hepatic blood flow, which no hepatic term can reproduce.  Whether a
+    compound has that route is a question about its graph, and these are the
+    three ways of getting the question wrong:
+
+    a carboxylic ACID is not an ester, and the only difference in the graph is
+    a hydrogen on the single-bonded oxygen; an AMIDE is not an ester, and the
+    only difference is nitrogen for oxygen; and a CARBAMATE is not a labile
+    ester, because the nitrogen lone pair conjugates into the carbonyl -- which
+    is precisely why the carbamate cholinesterase inhibitors are long-acting.
+    Counting one of those as an ester would hand a compound a clearance route
+    that its pharmacology depends on it not having.
+    """
+    from rattus.chem import carboxylic_ester_groups, parse_smiles
+    from rattus.data.literature.structures import STRUCTURES
+
+    def n(smiles):
+        return carboxylic_ester_groups(parse_smiles(smiles))
+
+    assert n("CCOC(C)=O") == 1, "an ethyl ester"
+    assert n("CC(=O)Oc1ccccc1") == 1, "an aryl ester, the faster case"
+    assert n("O=C1CCCO1") == 1, "a lactone: the ring does not protect the bond"
+    assert n("CCOC(=O)OCC") == 1, "a carbonate is hydrolysed once, not twice"
+
+    assert n("CC(=O)O") == 0, "a carboxylic acid is not an ester"
+    assert n("CC(=O)N") == 0, "an amide is not an ester"
+    assert n("COC(=O)N") == 0, "a carbamate is not a labile ester"
+    assert n("c1ccccc1") == 0
+    assert n("CCO") == 0
+
+    # and on the corpus: the two esters whose rat clearance exceeds what a
+    # liver can do are found, and the carbamate anticholinesterases are not
+    esters = {k for k, smi in STRUCTURES.items()
+              if carboxylic_ester_groups(parse_smiles(smi))}
+    assert {"cocaine", "methylphenidate", "aspirin"} <= esters
+    assert not ({"physostigmine", "rivastigmine"} & esters), (
+        "a carbamate cholinesterase inhibitor was counted as a labile ester")
+    assert not ({"haloperidol", "caffeine", "valproate"} & esters)
+
+
 def test_bad_smiles_raise_rather_than_guess():
     for bad in ("", "c1ccccc", "CC(", "CC)", "[Xx"):
         try:
@@ -277,6 +320,102 @@ def test_drug_mass_is_conserved_exactly():
     assert rep.solver_failures == 0
     assert not rep.invariant_violations, rep.invariant_violations[:3]
     assert abs(pk.mass_balance_error(orc.state)) < 1e-9
+
+
+def test_mass_is_conserved_once_the_body_has_nearly_emptied():
+    """The mass-balance invariant is the only exact check in this package, and
+    it was being broken by the integrator rather than by a flux error.
+
+    A compound that empties the body far enough makes a tiny compartment ring
+    around zero: the brain vascular space is three per cent of the brain, has
+    the whole cerebral blood flow passing through it, and in a terminal phase
+    holds of order 1e-17 nmol.  The solver returned small negative amounts for
+    it, the bounds clamp deleted them -- silently, because a clamp has no
+    accounting -- and the deleted mass accumulated.  Twelve hours of cocaine
+    lost 2.3e-5 of the dose and broke the invariant four thousand times.
+
+    The cause was the amount block's characteristic scale, which sets its
+    absolute solver tolerance: sized by the dose rather than by the smallest
+    compartment that matters.  This test runs the case that found it, with the
+    fast hydrolysis route switched on so the body empties within the window.
+    """
+    from rattus.core.orchestrator import Invariant, Orchestrator
+    from rattus.data.literature.structures import STRUCTURES
+    from rattus.engines.pharmacokinetics import PharmacokineticsEngine
+
+    eng = MolecularEngine()
+    cmp = eng.register("cocaine", STRUCTURES["cocaine"])
+    # with the hydrolysis route, which is what empties the body fast enough
+    disp = derive_disposition(cmp, measured_fu=0.09,
+                              measured_hydrolysis_half_life_min=11.0)
+    assert disp.k_hydrolysis > 0.0
+    pk = PharmacokineticsEngine(cmp, disp,
+                                [Dose.mg_per_kg(1.0, cmp.mw, route="iv")])
+    orc = Orchestrator([pk], max_macro_dt=2.0, record_hz=0.01)
+    orc.initialise()
+    orc.add_invariant(Invariant("mass", lambda s, c: pk.mass_balance_error(s),
+                                1e-9))
+    rep = orc.run(12 * 3600.0)
+    assert rep.solver_failures == 0
+    assert not rep.invariant_violations, rep.invariant_violations[:2]
+    assert abs(pk.mass_balance_error(orc.state)) < 1e-9
+
+    # and the drug really did go somewhere: hydrolysis is the dominant route
+    # here, which is the point of the route existing at all
+    A = orc.state.named("pk.amount")
+    assert A["cleared_other"] > A["cleared_hepatic"], dict(A)
+
+
+def test_hydrolysis_is_not_flow_limited_and_is_measured_or_absent():
+    """The one route in this model that can exceed hepatic blood flow.
+
+    A measured rat clearance of about 200 mL/min/kg is four times this
+    model's hepatic blood flow, and no intrinsic clearance can reach it: at
+    the flow limit the liver cannot clear what is not delivered to it.  An
+    esterase is not an organ -- rat plasma and rat tissues both carry the
+    activity -- so the loss is proportional to the amount present everywhere,
+    which has no ceiling.
+
+    The rate is measured or the route is off.  Ester lability spans orders of
+    magnitude between compounds that look alike, and on a route with no flow
+    ceiling a guessed rate could remove a dose as fast as the arithmetic
+    allowed, so a compound with a hydrolysable ester and no measured rate must
+    come out as a KNOWN MISSING route rather than as a compound without one.
+    """
+    from rattus.data.literature.structures import STRUCTURES
+    from rattus.engines.pharmacokinetics import (
+        Q_FRACTION, cardiac_output, derive_disposition,
+    )
+
+    eng = MolecularEngine()
+    bw = 0.25
+    q_hep = (cardiac_output(bw)
+             * (Q_FRACTION["liver_arterial"] + Q_FRACTION["gut"]) * 60.0 / bw)
+
+    ester = eng.register("cocaine", STRUCTURES["cocaine"])
+    plain = eng.register("haloperidol", HALOPERIDOL)
+
+    off = derive_disposition(ester, measured_fu=0.09)
+    assert off.k_hydrolysis == 0.0
+    assert "ABSENT" in off.provenance["hydrolysis"], off.provenance
+    assert off.systemic_clearance_ml_min_kg() < q_hep
+
+    no_ester = derive_disposition(plain, measured_fu=0.08)
+    assert no_ester.k_hydrolysis == 0.0
+    assert "no hydrolysable ester" in no_ester.provenance["hydrolysis"]
+
+    on = derive_disposition(ester, measured_fu=0.09,
+                            measured_hydrolysis_half_life_min=11.0)
+    assert on.k_hydrolysis > 0.0
+    assert on.provenance["hydrolysis"].startswith("measured:")
+    cl = on.systemic_clearance_ml_min_kg()
+    assert cl > q_hep, (
+        f"clearance {cl:.0f} did not pass hepatic blood flow {q_hep:.0f}; "
+        "a route that cannot is the one this model already had")
+    # and it scales with the rate, since it is first order in amount
+    faster = derive_disposition(ester, measured_fu=0.09,
+                               measured_hydrolysis_half_life_min=5.5)
+    assert faster.systemic_clearance_ml_min_kg() > cl
 
 
 def test_exposure_ordering_follows_lipophilicity():

@@ -23,8 +23,8 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from ..chem import (Compound, efflux_ratio, fraction_ionised_base,
-                    fraction_neutral)
+from ..chem import (Compound, carboxylic_ester_groups, efflux_ratio,
+                    fraction_ionised_base, fraction_neutral)
 from ..core.engine import BaseEngine, Context
 from ..core.provenance import Confidence, Evidence, Param, ParamSet
 from ..core.state import OrganismState, StateLayout
@@ -372,6 +372,20 @@ class DispositionParameters:
     #: magnitude over the first quarter of an hour.
     ka_ip: float = 0.0
     ka_sc: float = 0.0
+    #: First-order hydrolysis rate constant, 1/s, applied to drug wherever it
+    #: is -- blood and every perfused tissue alike.  Zero unless a measured
+    #: in vitro or in vivo hydrolysis rate was supplied for the compound.
+    #:
+    #: This is the model's only elimination route outside the liver and the
+    #: kidney, and it exists because a measured rat clearance can be several
+    #: times hepatic blood flow, which no hepatic term can reach however large
+    #: its intrinsic clearance: at the flow limit the liver cannot clear what
+    #: is not delivered to it.  Rat plasma and rat tissues carry
+    #: carboxylesterase activity that human plasma does not, so for an ester
+    #: the enzyme is everywhere the drug is, and a loss term in every
+    #: compartment is the mechanism rather than a correction.  Being
+    #: proportional to amount rather than to flow, it has no ceiling.
+    k_hydrolysis: float = 0.0
     fu_tissue: dict[str, float] = field(default_factory=dict)
     provenance: dict[str, str] = field(default_factory=dict)
     #: Apparent P-glycoprotein efflux ratio applied to the passive Kp,uu.
@@ -400,7 +414,30 @@ class DispositionParameters:
         cl_blood = q_hep * clint_b / max(q_hep + clint_b, 1e-12)
         # blood clearance back to a plasma clearance, plus glomerular filtration
         cl_plasma = cl_blood * self.blood_plasma_ratio + self.cl_renal
+        # Hydrolysis is distributed, so its clearance is the rate constant
+        # times the volume the drug occupies -- not times a blood flow.  That
+        # is why it can exceed hepatic blood flow, and why a compound with a
+        # large distribution volume AND an esterase substrate group can be
+        # cleared faster than the liver could ever clear it.
+        cl_plasma += self.k_hydrolysis * self.volume_of_distribution_ml(bw_kg)
         return cl_plasma * 60.0 / bw_kg
+
+    def volume_of_distribution_ml(self, bw_kg: float = 0.25) -> float:
+        """Steady-state distribution volume, mL, on a plasma basis.
+
+        The sum of each perfused tissue's volume times its partition
+        coefficient, plus plasma.  Kept here, next to the clearance it is
+        needed by, rather than recomputed by every caller: the audit script
+        and the twin reader each had their own copy and one of them divided by
+        the wrong body weight.
+        """
+        total = V_FRACTION["plasma"] * bw_kg * 1000.0
+        for t in PERFUSED:
+            v = V_FRACTION[t] * bw_kg * 1000.0
+            if t == "brain":
+                v *= 0.97
+            total += v * self.kp.get(t, 1.0)
+        return total
 
     def as_dict(self) -> dict:
         return {
@@ -412,6 +449,7 @@ class DispositionParameters:
             "PS_brain_in_mL_per_min": round(self.ps_brain_in * 60, 4),
             "CLint_hepatic_mL_per_min": round(self.clint_hepatic * 60, 3),
             "CL_renal_mL_per_min": round(self.cl_renal * 60, 4),
+            "k_hydrolysis_per_h": round(self.k_hydrolysis * 3600, 5),
             "CL_systemic_mL_per_min_per_kg": round(
                 self.systemic_clearance_ml_min_kg(), 3),
             "ka_per_h": round(self.ka * 3600, 3),
@@ -423,6 +461,7 @@ class DispositionParameters:
 def derive_disposition(cmp: Compound, *, measured_fu: float | None = None,
                        measured_clint_ml_min: float | None = None,
                        measured_kp_uu: float | None = None,
+                       measured_hydrolysis_half_life_min: float | None = None,
                        bw_kg: float = 0.25) -> DispositionParameters:
     d = cmp.desc
     logp = cmp.logp
@@ -565,11 +604,38 @@ def derive_disposition(cmp: Compound, *, measured_fu: float | None = None,
     ka_sc = parenteral_ka(ka, "sc")
     prov["ka_parenteral"] = "derived:serosal_area_and_perfusion_limit"
 
+    # --- hydrolysis, which is measured or absent -------------------------
+    # There is no structure-to-rate relationship here on purpose.  Ester
+    # lability spans orders of magnitude between compounds that look alike --
+    # a dihydropyridine diester is cleared by cytochrome P450 while an aryl
+    # ester vanishes in rat blood in minutes -- and a guessed rate on a route
+    # with no flow ceiling could remove a dose as fast as the arithmetic
+    # allowed.  So the rate comes from a measurement or the route is off, and
+    # the structural count below exists to make the second case VISIBLE
+    # rather than silent: a compound with a hydrolysable ester and no measured
+    # rate is a known missing elimination route, not a compound without one.
+    esters = carboxylic_ester_groups(cmp.mol) if cmp.mol is not None else 0
+    k_hyd = 0.0
+    if measured_hydrolysis_half_life_min:
+        k_hyd = math.log(2.0) / (float(measured_hydrolysis_half_life_min) * 60.0)
+        prov["hydrolysis"] = (
+            f"measured:t_half_{measured_hydrolysis_half_life_min:g}_min"
+            f"; {esters} ester group{'' if esters == 1 else 's'}")
+    elif esters:
+        prov["hydrolysis"] = (
+            f"ABSENT: {esters} hydrolysable ester group"
+            f"{'' if esters == 1 else 's'} but no measured hydrolysis rate, "
+            "so this compound's extrahepatic clearance is not represented and "
+            "its exposure is over-predicted by however much of its clearance "
+            "is hydrolytic")
+    else:
+        prov["hydrolysis"] = "no hydrolysable ester group"
+
     return DispositionParameters(
         fu_plasma=fu, blood_plasma_ratio=bp, kp=kp, kp_uu_brain=kpuu,
         ps_brain_in=ps_brain_in, ps_brain_out=ps_brain_out,
         clint_hepatic=clint, cl_renal=cl_renal,
-        ka=ka, f_abs=f_abs, ka_ip=ka_ip, ka_sc=ka_sc,
+        ka=ka, f_abs=f_abs, ka_ip=ka_ip, ka_sc=ka_sc, k_hydrolysis=k_hyd,
         fu_tissue=fu_tissue, provenance=prov,
         efflux_ratio_brain=efflux_ratio_brain,
         kp_uu_brain_passive=kpuu_passive,
@@ -642,7 +708,37 @@ class PharmacokineticsEngine(BaseEngine):
 
     # ---- state ----------------------------------------------------------
     def declare(self, layout: StateLayout) -> None:
-        layout.add("pk.amount", COMPARTMENTS, units="nmol", scale=1e3, lower=0.0)
+        # The scale sets this block's absolute solver tolerance
+        # (``StateLayout.atol``: scale x 1e-6), so it has to be sized by the
+        # SMALLEST compartment that matters, not by the dose.  It was 1e3 --
+        # the characteristic amount of a whole-body compartment after a
+        # 1 mg/kg dose -- which gave an absolute tolerance of 1e-3 nmol.  The
+        # brain vascular space is three per cent of the brain, holds of order
+        # 1e-5 nmol in a terminal phase, and has the whole cerebral blood flow
+        # passing through it, so at that tolerance the integrator returned
+        # small negative amounts for it, the bounds clamp deleted them, and
+        # the deleted mass accumulated: a twelve-hour cocaine run lost 2.3e-5
+        # of the dose and broke the exact mass-balance invariant 4203 times.
+        # The leak was silent because it needs a compound that empties the
+        # body far enough for a tiny compartment to ring around zero, and it
+        # was found by adding a hydrolysis route that empties it faster.
+        #
+        # Measured, twelve hours of cocaine with an eleven-minute hydrolysis
+        # half-life, which is the most demanding case in the corpus:
+        #
+        #   scale   atol      mass drift   invariant breaks   runtime
+        #   1e3     1e-3      2.3e-5       4203               1.7 s
+        #   1e0     1e-6      4.8e-9       16376              1.6 s
+        #   1e-2    1e-8      4.7e-11      0                  1.7 s
+        #   1e-3    1e-9      4.7e-12      0                  1.7 s
+        #
+        # 1e-2 is taken: an absolute tolerance of 1e-8 nmol is ten attomoles,
+        # far below anything that can matter physically, it leaves fifty times
+        # the margin under the invariant's own 1e-9 threshold, and it costs
+        # nothing measurable.  Tightening further buys more margin and is
+        # there if a longer run ever needs it.
+        layout.add("pk.amount", COMPARTMENTS, units="nmol", scale=1e-2,
+                   lower=0.0)
         layout.add("pk.administered", ["total"], units="nmol", scale=1e3, lower=0.0)
 
     def wire(self, layout: StateLayout) -> None:
@@ -818,6 +914,24 @@ class PharmacokineticsEngine(BaseEngine):
         cl_ren_flux = self.disp.cl_renal * c_plasma
         d[idx["plasma"]] -= cl_ren_flux
         d[idx["cleared_renal"]] += cl_ren_flux
+
+        # hydrolysis, wherever the drug is.  An esterase is not an organ: rat
+        # plasma and rat tissues both carry the activity, so the loss is
+        # proportional to the amount present in each compartment and not to
+        # any blood flow.  That is the whole point of the route -- a
+        # flow-limited term cannot produce a clearance above hepatic blood
+        # flow, and the measurement that demanded this route is four times it.
+        # The depots are excluded: drug still in the peritoneal cavity has not
+        # met the enzyme.
+        k_hyd = self.disp.k_hydrolysis
+        if k_hyd > 0.0:
+            hyd_total = 0.0
+            for tis in ("plasma", "gut", "liver", "brain_vascular", "brain",
+                        "heart", "kidney", "muscle", "fat", "rest"):
+                flux = k_hyd * A[idx[tis]]
+                d[idx[tis]] -= flux
+                hyd_total += flux
+            d[idx["cleared_other"]] += hyd_total
 
         # metabolite formation and its own elimination
         met_in = self.metabolite_fraction * cl_hep_flux

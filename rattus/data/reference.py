@@ -538,13 +538,29 @@ LOGP_REFERENCE: dict[str, tuple[str, float]] = {
     "quinidine": ("C=CC1CN2CCC1CC2C(O)c1ccnc2ccc(OC)cc12", 2.90),
 }
 
-#: fraction unbound in rat plasma, measured values where available
+#: Fraction unbound in rat plasma, measured values where available.  This is
+#: the override the simulation uses, so an entry here silences the derived
+#: relationship entirely -- which makes a wrong entry worse than no entry, and
+#: three of them were wrong in the same way: they were HUMAN values.  A drug's
+#: binding is not a property of the drug alone but of the drug and the
+#: species' albumin and alpha-1-acid glycoprotein, and for olanzapine the two
+#: differ ninefold.  Every value corrected below is now cited in
+#: `data/literature/pkinetics.py` beside the corpus row it matches.
+#:
+#: The unbound fraction sets tissue partitioning as well as free
+#: concentration, so an error here moves distribution volume by the same
+#: factor and exposure with it.
 FU_PLASMA_REFERENCE: dict[str, float] = {
-    "haloperidol": 0.08, "clozapine": 0.05, "olanzapine": 0.07,
+    "haloperidol": 0.08, "clozapine": 0.05,
+    "olanzapine": 0.598,      # Huang et al. 2023; was 0.07, the human value
     "risperidone": 0.10, "sulpiride": 0.60, "raclopride": 0.30,
     "amphetamine": 0.80, "cocaine": 0.10, "fluoxetine": 0.05,
     "imipramine": 0.09, "citalopram": 0.20, "caffeine": 0.70,
-    "quinpirole": 0.70, "SCH-23390": 0.25, "diazepam": 0.04,
+    "quinpirole": 0.70, "SCH-23390": 0.25,
+    "diazepam": 0.196,        # Friedman et al. 1986; was 0.04
+    "ketamine": 0.435,        # Wang et al. 2025
+    "valproate": 0.366,       # Loscher 1978; was absent, the row said 0.02
+    "ibuprofen": 0.055,       # Shah & Jung 1987
 }
 
 def _merge_panel() -> None:

@@ -804,6 +804,69 @@ def acidic_centres(mol: Molecule) -> list[tuple[int, str, float]]:
     return out
 
 
+def carboxylic_ester_groups(mol: Molecule) -> int:
+    """Count hydrolysable carboxylic ester groups: C(=O)-O-C.
+
+    This exists because a plasma esterase is a real elimination route in the
+    rat and the model had only a hepatic and a renal one.  Rat plasma carries
+    carboxylesterase activity that human plasma does not, so an ester can be
+    cleared in the blood faster than any liver can clear it -- and a measured
+    rat clearance several times hepatic blood flow, which is otherwise
+    impossible, is the signature.
+
+    What counts and what does not, since the distinction is the whole
+    mechanism:
+
+    * the ester carbon must be a carbonyl (double bond to oxygen) whose single
+      bond goes to an oxygen that is itself bonded to another carbon.  An
+      oxygen carrying a hydrogen is a carboxylic ACID, not an ester, and is
+      not hydrolysable;
+    * an amide, C(=O)-N, is excluded by requiring the single-bonded partner to
+      be oxygen.  Amide hydrolysis in plasma is orders of magnitude slower and
+      is not what this route describes;
+    * a CARBAMATE, N-C(=O)-O-C, is excluded as well, and that exclusion was
+      found by running this count over the corpus and reading the list: it
+      picked out two carbamate cholinesterase inhibitors as esters.  The
+      nitrogen lone pair conjugates into the carbonyl, which is exactly why a
+      carbamate is a slowly hydrolysed, long-acting inhibitor rather than a
+      substrate that disappears in plasma.  Counting one as a labile ester
+      would have given the compound a clearance route that its whole
+      pharmacology depends on it not having;
+    * a lactone -- a cyclic ester -- counts, because the ring does not protect
+      the bond from an esterase;
+    * an aryl ester counts, and is in fact the faster case;
+    * a carbonate or anhydride, where both single-bonded neighbours of the
+      carbonyl are oxygens, is counted once rather than twice, because the
+      group is hydrolysed once.
+
+    Nothing here knows which compound it is looking at: the count comes from
+    the graph, which is what keeps the molecular engine the only place that
+    sees a compound's identity.
+    """
+    count = 0
+    for a in mol.atoms:
+        if a.symbol != "C" or a.aromatic:
+            continue
+        if not mol.has_double_to(a.idx, "O"):
+            continue
+        if any(mol.atoms[v].symbol == "N" and bd.order == 1.0
+               for v, bd in mol.adj[a.idx]):
+            continue                      # carbamate or amide-ester hybrid
+        # single-bonded oxygens that are esterified, i.e. carry a carbon and
+        # not a hydrogen
+        esterified = False
+        for v, bd in mol.adj[a.idx]:
+            o = mol.atoms[v]
+            if o.symbol != "O" or bd.order != 1.0 or o.total_h:
+                continue
+            if any(mol.atoms[w].symbol == "C" for w in mol.neighbors(v)
+                   if w != a.idx):
+                esterified = True
+        if esterified:
+            count += 1
+    return count
+
+
 def rotatable_bonds(mol: Molecule) -> int:
     count = 0
     for bd in mol.bonds:

@@ -1739,3 +1739,179 @@ breaking the two compounds that were right. The cap stays at ninety seconds,
 and the two measured `pk.tmax_plasma` rows (amphetamine 15 min, morphine 20
 min) are now in the corpus so that the absorption step is scored against a
 time instead of inferred from a concentration.
+
+## An elimination route with no flow ceiling, and the mass leak it exposed
+
+Cocaine's measured total clearance in the rat is 201 mL/min/kg (Booze et al.
+1997, arterial sampling; 155-158 mL/min/kg in an independent study, PMID
+10503947). Hepatic blood flow in this model is 45 mL/min/kg. No intrinsic
+clearance, however large, can reach four times the blood flow that delivers
+the drug: at the flow limit the liver cannot clear what is not brought to it.
+So either the measurement is wrong or the model is missing a route, and in this
+case the mechanism is known -- rat plasma and rat tissues carry
+carboxylesterase activity that human plasma essentially lacks, and cocaine is
+an ester.
+
+`rattus/engines/pharmacokinetics.py` now has one: a first-order hydrolysis
+loss applied to the drug **wherever it is**, plasma and every perfused tissue
+alike, draining to `cleared_other`. Because it is proportional to amount
+rather than to flow, it has no ceiling, and its clearance is the rate constant
+times the distribution volume:
+
+| cocaine hydrolysis t1/2 | predicted total clearance |
+|---|---|
+| route off (as shipped) | 29 mL/min/kg |
+| 60 min | 47 |
+| 30 min | 66 |
+| 15 min | 104 |
+| 11 min | 132 |
+
+Hepatic blood flow is 45, so the route does what no hepatic term could.
+
+**The rate is measured or the route is off, and that is not caution for its own
+sake.** Ester lability spans orders of magnitude between compounds that look
+alike: remifentanil's in vitro half-life in rat blood is 0.6 min, aspirin's is
+about 13 min, and a dihydropyridine diester is not hydrolysed appreciably at
+all but cleared by cytochrome P450. On a route with no flow ceiling a guessed
+rate could remove a dose as fast as the arithmetic allowed. So there is no
+structure-to-rate relationship here. What the structure decides is whether the
+route is EXPECTED: `chem.carboxylic_ester_groups` counts hydrolysable esters
+from the molecular graph, and a compound that has one without a measured rate
+is reported as a known missing route --
+
+    ABSENT: 2 hydrolysable ester groups but no measured hydrolysis rate, so
+    this compound's extrahepatic clearance is not represented and its exposure
+    is over-predicted by however much of its clearance is hydrolytic
+
+-- rather than silently as a compound with no such route. The count has to be
+chemistry rather than pattern-matching, and running it over the corpus found
+its own bug: it counted the carbamate cholinesterase inhibitors as esters. A
+carbamate's nitrogen lone pair conjugates into the carbonyl, which is exactly
+why those drugs are long-acting, so counting one as labile would have handed a
+compound a clearance route its pharmacology depends on it not having. Acids,
+amides and carbamates are now excluded by graph, with the three near-misses as
+test cases.
+
+### The route exposed a silent mass leak that predates it
+
+The mass-balance invariant -- the only exact check in this package, and the
+one that has caught every flux error -- was being broken by the integrator.
+With the hydrolysis route on, a two-hour cocaine run lost 2.9e-7 of the dose;
+without it, a twelve-hour run lost 2.3e-5 and broke the invariant 4203 times.
+**The leak is older than the route; a fast route merely made the body empty
+far enough to show it.**
+
+Instrumenting the bounds clamp named the compartment outright: every deleted
+nanomole came from `brain_vascular`, and the total matched the mass-balance
+error to three figures. That space is three per cent of the brain, has the
+whole cerebral blood flow passing through it, and in a terminal phase holds of
+order 1e-17 nmol. The cause was the amount block's characteristic scale, which
+sets its absolute solver tolerance: it was 1e3, the amount of a whole-body
+compartment after a 1 mg/kg dose, giving a tolerance of 1e-3 nmol. At that
+tolerance the integrator returns small negative amounts for a compartment
+holding far less than one, the clamp deletes them -- silently, because a clamp
+has no accounting -- and the deletions accumulate in one direction.
+
+| block scale | absolute tolerance | mass drift | invariant breaks | runtime |
+|---|---|---|---|---|
+| 1e3 (shipped) | 1e-3 nmol | 2.3e-5 | 4203 | 1.7 s |
+| 1e0 | 1e-6 | 4.8e-9 | 16376 | 1.6 s |
+| **1e-2** | **1e-8** | **4.7e-11** | **0** | **1.7 s** |
+| 1e-3 | 1e-9 | 4.7e-12 | 0 | 1.7 s |
+
+1e-2 ships: ten attomoles is far below anything physical, it leaves fifty
+times the margin under the invariant's own threshold, and it costs nothing
+measurable. **An absolute tolerance has to be set by the smallest compartment
+that matters, not by the dose** -- and a clamp that silently deletes mass will
+hide the consequence until something empties the body far enough to accumulate
+it.
+
+## Three more rows were human values written down as rat
+
+The unbound fraction is the quantity this corpus gets wrong most often, and
+the pattern is always the same: a human measurement entered as a rat one.
+Binding is not a property of a drug alone -- it is a property of the drug and
+that species' albumin and alpha-1-acid glycoprotein -- and for one of these
+compounds the two differ ninefold.
+
+| row | was | measured in the rat | source |
+|---|---|---|---|
+| valproate `fu` | 0.02 | **0.366** | Loscher 1978, JPET 204:255 (equilibrium dialysis, rat serum) |
+| olanzapine `fu` | 0.07 | **0.598** | Huang et al. 2023, Sci Rep 13:4688 (ultrafiltration) |
+| ketamine `fu` | 0.45 | 0.435 (confirmed) | Wang et al. 2025, Front Pharmacol 16:1699304 |
+
+Valproate's row was eighteenfold low and close to the human value: the same
+study that measured 63.4% bound in rat serum measured 94.8% in human. Three
+independent rat studies agree with each other and not with the row (0.366,
+0.335, 0.28). Olanzapine's row was the human >93%-bound figure; the study
+that measured both species names olanzapine as one of the two whose binding
+differs most between them. Ketamine's consensus entry was right, which is
+worth recording precisely because the other rows checked this way were not.
+
+**This matters twice over, because tissue partitioning is proportional to the
+unbound fraction.** Correcting these rows moves distribution volume by the
+same factor:
+
+| compound | Vss before | Vss after |
+|---|---|---|
+| olanzapine | 0.63 L/kg | **6.50** |
+| diazepam | 0.54 | **3.21** |
+| ketamine | 5.09 | 13.81 |
+| valproate | 2.41 | 0.93 |
+
+Olanzapine at 0.63 L/kg was the single most extreme "volume far too small"
+case in the refuted section above -- and nine tenths of it was a free fraction
+copied from the wrong species. Its simulated Cmax falls from 66x to **13.4x**
+and diazepam's from 74x to **20.1x** without one line of model code changing.
+Across all fifteen rows the geometric mean falls from 9.01x to **7.66x** and
+the spread from 0.630 to 0.540 log10.
+
+Ketamine is now probably too LARGE in volume at 13.8 L/kg, and that is the
+honest consequence of a measured input: with its free fraction no longer
+underestimated, what is left over is the partitioning relationship, which is
+where the error now has to live. That is a better place to be than having two
+errors cancel.
+
+**And the valproate claim in this document was itself an artefact of the bad
+row.** The acid branch of the `fu` fit was described as 48-fold wrong because
+it predicts 0.969 against a "measured" 0.02. Against the real measured rat
+value of 0.366 it is threefold high. Still the worst unbound fraction in the
+corpus, still a real defect, and a different size of one.
+
+## A better fu model for bases was tested and NOT installed
+
+The unbound-fraction fit for bases is intercept plus logP, held out at 0.544
+log-odds units over thirteen compounds. Offering it the terms it does not
+currently get -- ionised fraction, polar surface area, molecular weight,
+aromatic rings, in every one- and two-term combination -- finds better
+leave-one-out error, and the best is not a lipophilicity model at all:
+
+| model | LOO | leave-two-out |
+|---|---|---|
+| intercept + logP (installed) | 0.544 | 0.548 |
+| intercept + logP + TPSA + MW | 0.498 | 0.518 |
+| **intercept + TPSA + MW** | **0.457** | **0.468** |
+
+The gain survives every ridge from 1e-3 to 0.3 and survives leave-two-out, so
+it is not a tuning artefact. It was still declined, for three reasons that
+matter more than 0.09 log-odds units on thirteen points.
+
+**logP's coefficient collapses to zero when TPSA and MW are present**, and
+adding it back makes the fit worse. A plasma-binding model in which
+lipophilicity carries no weight and molecular weight carries the signal is
+exploiting a correlation in thirteen compounds -- logP and TPSA correlate at
++0.61 here -- and the thing this model exists to do is predict a molecule it
+has never seen.
+
+**It regresses the compound the exposure audit cares about most.** Fluoxetine,
+measured 0.015, goes from a held-out 0.048 to 0.091. The logP term is in the
+fit precisely because it moved fluoxetine from 0.156 to 0.044, and the SSRI
+occupancy rows are the four worst in the corpus already.
+
+**The real fu defect is elsewhere and is not a functional-form problem.** The
+acid branch has ONE measured compound, so it keeps a prior that predicts
+valproate's unbound fraction as 0.969 against a measured 0.02 -- a 48-fold
+error on a branch that cannot be fitted until there are at least four acidic
+rows. Twelve acidic structures are in the corpus and none of the others has a
+measured `fu`. Collecting those is worth more than any re-selection of terms
+for the bases, and it will change which terms win anyway.

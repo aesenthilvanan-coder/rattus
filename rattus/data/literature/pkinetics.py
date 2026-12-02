@@ -205,11 +205,40 @@ _FU = flatten(
     series(_fu, [10.0], [0.015], compound="fluoxetine"),
     series(_fu, [10.0], [0.70], compound="caffeine"),
     series(_fu, [1.0], [0.10], compound="risperidone"),
-    series(_fu, [5.0], [0.07], compound="olanzapine"),
+    # MEASURED in the rat, and it replaces 0.07 -- which is the HUMAN value
+    # (olanzapine is over 93% bound in human plasma).  The study that measured
+    # both names this compound as one of the two whose rat and human binding
+    # differ most, so the entry was not a small species approximation: the
+    # rat leaves nine times more drug unbound than the row said.  It matters
+    # twice over, because tissue partitioning is proportional to the unbound
+    # fraction, so this row sets olanzapine's distribution volume as well as
+    # its free concentration.
+    series(_fu, [5.0], [0.598], compound="olanzapine",
+           evidence=Evidence.MEASURED, strain="Sprague-Dawley",
+           citation="Huang J, Dziegielewska KM, Habgood MD. Developmental "
+                    "changes in the extent of drug binding to rat plasma "
+                    "proteins. Sci Rep 2023;13:4688. "
+                    "DOI 10.1038/s41598-023-28434-1",
+           source="Huang et al. 2023 (ultrafiltration, 30 kDa, 37 C)",
+           note="free fraction 59.8 +/- 9.3% in non-pregnant adult rat "
+                "plasma spiked at 0.15 ug/mL; about 40% bound against over "
+                "93% bound in human plasma"),
     series(_fu, [50.0], [0.60], compound="sulpiride"),
     series(_fu, [5.0], [0.65], compound="morphine"),
     series(_fu, [2.0], [0.04], compound="donepezil"),
-    series(_fu, [10.0], [0.45], compound="ketamine"),
+    series(_fu, [10.0], [0.435], compound="ketamine",
+           evidence=Evidence.MEASURED, strain="Sprague-Dawley",
+           citation="Wang R, Jin Y, Zou B, Ding L. Preclinical "
+                    "pharmacokinetic characterization of (R)-ketamine "
+                    "hydrochloride injection. Front Pharmacol "
+                    "2025;16:1699304. DOI 10.3389/fphar.2025.1699304",
+           source="Wang et al. 2025 (ultrafiltration, warfarin control)",
+           note="56.4% bound at 0.1 uM and 56.5% at 1 uM, so fu 0.44 and "
+                "0.43; binding falls to 32.6% bound at 10 uM. The "
+                "(R)-enantiomer, not the racemate. This confirms the "
+                "consensus 0.45 that was already here -- which is worth "
+                "recording, because the other three rows checked this way "
+                "were wrong by five- to eighteenfold"),
     series(_fu, [1.0], [0.196], compound="diazepam",
            evidence=Evidence.MEASURED, strain="Sprague-Dawley",
            citation="Friedman H, Abernethy DR, Greenblatt DJ, Shader RI. The "
@@ -222,7 +251,40 @@ _FU = flatten(
                 "The model derives 0.04, five times lower, and since tissue "
                 "partitioning is proportional to the unbound fraction that "
                 "error propagates straight into diazepam's volume"),
-    series(_fu, [10.0], [0.02], compound="valproate"),
+    # MEASURED in the rat, replacing 0.02 -- eighteen times lower, and close
+    # to the human value (human serum is 94.8% bound in the same study that
+    # measured the rat).  Three independent rat studies agree with each other
+    # and not with the row: 63.4% bound here, 66.5% bound by ultrafiltration
+    # at 100 ug/mL (Huang 2023), and 72% bound (Semmes & Shen 1990).
+    #
+    # This is the row behind the claim that this model's acid branch is
+    # "48-fold wrong on valproate".  Against the measured rat value the
+    # prediction of 0.969 is threefold high, not 48-fold -- still the worst
+    # fu in the corpus, and still a real defect, but a different size of one.
+    series(_fu, [10.0], [0.366], compound="valproate",
+           evidence=Evidence.MEASURED,
+           citation="Loscher W. Serum protein binding and pharmacokinetics "
+                    "of valproate in man, dog, rat and mouse. J Pharmacol "
+                    "Exp Ther 1978;204(2):255-261. PMID 340640",
+           source="Loscher 1978 (equilibrium dialysis, rat serum)",
+           note="63.4% bound at therapeutic concentrations. Binding is "
+                "SATURABLE: the free fraction rises with concentration and "
+                "with low albumin, so this is a therapeutic-range value and "
+                "not a constant. Corroborated at 0.335 (Huang et al. 2023, "
+                "Sci Rep 13:4688) and 0.28 (Semmes & Shen 1990, Pharm Res "
+                "7:461)"),
+    # ibuprofen: the second acid with a measured rat unbound fraction, which
+    # is what the acid branch of the fu fit needs -- it has been holding a
+    # textbook prior because one observation cannot fit a relationship.
+    series(_fu, [10.0], [0.055], compound="ibuprofen",
+           evidence=Evidence.MEASURED, strain="Sprague-Dawley",
+           citation="Shah A, Jung D. Dose-dependent pharmacokinetics of "
+                    "ibuprofen in the rat. Drug Metab Dispos "
+                    "1987;15(2):151-154. PMID 2882997",
+           source="Shah & Jung 1987 (ultrafiltration)",
+           note="mean free fraction about 5.5% up to 90 mg/L, rising to "
+                "25.4% at 411 mg/L -- saturable, like every acid that binds "
+                "albumin at one high-affinity site"),
 )
 
 #: Steady-state distribution volume, from primary rat intravenous studies.
