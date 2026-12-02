@@ -181,6 +181,23 @@ def _fit_subset(X: np.ndarray, y: np.ndarray, cols: Sequence[int],
     return beta, _rmse(Xs @ beta, y), _rmse(loo, y)
 
 
+def _bound_direction(mask) -> np.ndarray:
+    """Decode a censoring mask into -1 upper bound, 0 exact, +1 lower bound.
+
+    A boolean array still means what it always meant -- True is a lower bound
+    -- so every existing caller and test is unaffected.  Signed values let a
+    row say the opposite, which clearance needed: a compound metabolised to
+    under five per cent of a dose does not give an intrinsic clearance, it
+    gives a ceiling on one, and entering that ceiling as a value asks a
+    lipophilicity relationship to reach a number it cannot reach and drags the
+    whole line down to fail at it.
+    """
+    a = np.asarray(mask)
+    if a.dtype == bool:
+        return a.astype(int)
+    return np.sign(a).astype(int)
+
+
 def _fit_censored(X: np.ndarray, y: np.ndarray, lower: np.ndarray,
                   cols: Sequence[int], ridge: float) -> np.ndarray:
     """Least squares where some observations are lower bounds, not values.
@@ -200,16 +217,23 @@ def _fit_censored(X: np.ndarray, y: np.ndarray, lower: np.ndarray,
     from scipy.optimize import least_squares
 
     Xs = X[:, list(cols)]
-    exact = ~lower
+    d = _bound_direction(lower)
+    exact = d == 0
+    lo = d > 0
+    hi = d < 0
     reg = math.sqrt(max(ridge, 0.0))
 
     def residuals(beta: np.ndarray) -> np.ndarray:
         pred = Xs @ beta
         r_exact = pred[exact] - y[exact]
-        r_bound = np.maximum(y[lower] - pred[lower], 0.0)
+        # a LOWER bound is violated when the prediction falls below it, an
+        # UPPER bound when it rises above: the hinge is the same device
+        # pointing the other way
+        r_lo = np.maximum(y[lo] - pred[lo], 0.0)
+        r_hi = np.maximum(pred[hi] - y[hi], 0.0)
         # the intercept is not regularised; it carries the scale
         r_ridge = reg * beta[1:] if len(beta) > 1 else np.zeros(0)
-        return np.concatenate([r_exact, r_bound, r_ridge])
+        return np.concatenate([r_exact, r_lo, r_hi, r_ridge])
 
     start = np.zeros(Xs.shape[1])
     if exact.any():
@@ -228,7 +252,9 @@ def _censored_rmse(pred: np.ndarray, y: np.ndarray,
     error averaged over mostly-satisfied bounds would look better than the
     same model scored on exact values alone.
     """
-    err = np.where(lower, np.maximum(y - pred, 0.0), pred - y)
+    d = _bound_direction(lower)
+    err = np.where(d > 0, np.maximum(y - pred, 0.0),
+                   np.where(d < 0, np.maximum(pred - y, 0.0), pred - y))
     return float(np.sqrt(float(np.mean(err ** 2)))) if len(err) else float("nan")
 
 
@@ -620,6 +646,12 @@ def fit_kp(corpus: Corpus, *, kpuu_coeffs: dict[str, float]) -> FitResult:
 #: clearance is read off, so it is one constant rather than two.
 _FLOW_LIMIT_FRACTION = 0.92
 
+#: Above this measured fraction excreted unchanged, the non-renal remainder of
+#: a measured clearance is treated as a ceiling rather than a value: at fe
+#: 0.998 it is two tenths of one per cent of a number that is itself known to
+#: maybe two significant figures.
+_FE_RESOLUTION_LIMIT = 0.95
+
 
 def fit_clint(corpus: Corpus, *, fu_coeffs: dict[str, float]) -> FitResult:
     """Fit intrinsic clearance by inverting the well-stirred liver.
@@ -649,6 +681,10 @@ def fit_clint(corpus: Corpus, *, fu_coeffs: dict[str, float]) -> FitResult:
     names, X, y, dropped = [], [], [], {}
     censored: list[bool] = []
     note: dict[str, str] = {}
+    split: dict[str, str] = {}
+    fe_by_compound = {o.compound: float(o.value)
+                      for o in corpus.select(endpoint="pk.fe_urine")
+                      if o.value is not None and 0.0 <= o.value < 1.0}
     for r in rows:
         c = cmps.get(r.compound)
         if c is None:
@@ -656,8 +692,40 @@ def fit_clint(corpus: Corpus, *, fu_coeffs: dict[str, float]) -> FitResult:
             continue
         disp = derive_disposition(c, bw_kg=_BW_KG)
         fu_b = _predicted_fu(c, fu_coeffs) / max(disp.blood_plasma_ratio, 1e-6)
-        cl_renal_ml_min_kg = disp.cl_renal * 60.0 / _BW_KG
-        cl_hep = r.value - cl_renal_ml_min_kg
+        # Split the measured clearance into its renal and non-renal parts with
+        # a MEASUREMENT where one exists.  The corpus's `pk.fe_urine` rows are
+        # the fraction of a dose excreted unchanged, so CL x (1 - fe) is the
+        # non-renal clearance without the model's own renal term appearing
+        # anywhere in the inversion.
+        #
+        # This matters most at the low end, which is where this fit has no
+        # anchor otherwise.  Gabapentin is metabolised to under five per cent
+        # of a dose: measured against measured, its non-renal clearance is
+        # 9.5 x 0.002 = 0.019 mL/min/kg, which is a near-zero intrinsic
+        # clearance and the only one in the corpus.  Subtracting the PREDICTED
+        # renal clearance instead threw the row away entirely -- the
+        # prediction is slightly larger than the whole measured clearance, so
+        # the remainder came out negative -- and with it went the only
+        # evidence that a polar molecule need not be metabolised at all.
+        upper_bound_row = False
+        if r.compound in fe_by_compound:
+            fe = fe_by_compound[r.compound]
+            cl_hep = r.value * (1.0 - fe)
+            split[r.compound] = (
+                f"non-renal clearance from the measured fe of {fe:.3f}: "
+                f"{r.value:.1f} x {1 - fe:.3f} = {cl_hep:.3f} mL/min/kg")
+            if fe >= _FE_RESOLUTION_LIMIT:
+                # Almost all of the dose left unchanged in the urine, so the
+                # non-renal remainder is a difference between two numbers in
+                # which the small one is below the precision of either.  It is
+                # a CEILING on intrinsic clearance, not a measurement of one.
+                upper_bound_row = True
+                split[r.compound] += (
+                    "; entered as an UPPER bound, because at this fe the "
+                    "non-renal part is within the measurement's resolution")
+        else:
+            cl_renal_ml_min_kg = disp.cl_renal * 60.0 / _BW_KG
+            cl_hep = r.value - cl_renal_ml_min_kg
         if cl_hep <= 0:
             dropped[r.compound] = ("measured clearance is below the predicted "
                                    "renal component, so it carries no hepatic "
@@ -686,38 +754,61 @@ def fit_clint(corpus: Corpus, *, fu_coeffs: dict[str, float]) -> FitResult:
         if clint_ul_min_mg <= 0:
             dropped[r.compound] = "non-positive implied intrinsic clearance"
             continue
-        X.append([1.0, c.logp, c.desc.tpsa])
+        acid = 1.0 if (c.desc.strongest_acid_pka is not None
+                       and c.desc.strongest_acid_pka < 7.0) else 0.0
+        X.append([1.0, c.logp, c.desc.tpsa, acid])
         y.append(math.log10(clint_ul_min_mg))
         names.append(r.compound)
-        censored.append(censored_row)
+        censored.append(-1 if upper_bound_row else (1 if censored_row else 0))
     if len(y) < 4:
         return FitResult(name="clint",
                          coefficients={k: DISPOSITION_DEFAULTS[k] for k in
-                                       ("clint_icpt", "clint_logp", "clint_tpsa")},
+                                       ("clint_icpt", "clint_logp",
+                                        "clint_tpsa", "clint_acid")},
                          n=len(y), train_rmse=float("nan"), loo_rmse=None,
                          dropped=dropped,
                          scale="log10(CLint uL/min/mg); too few usable "
                                "observations, priors retained")
     X_, y_ = np.array(X), np.array(y)
-    cen = np.array(censored, dtype=bool)
+    cen = np.array(censored, dtype=int)
     sel = select_model_censored(
-        X_, y_, cen, ["clint_icpt", "clint_logp", "clint_tpsa"],
+        X_, y_, cen,
+        ["clint_icpt", "clint_logp", "clint_tpsa", "clint_acid"],
         candidates=[["clint_icpt"],
                     ["clint_icpt", "clint_logp"],
-                    ["clint_icpt", "clint_logp", "clint_tpsa"]],
+                    ["clint_icpt", "clint_logp", "clint_tpsa"],
+                    # The acid class offset, offered alone and with each
+                    # lipophilicity subset.  OFFERED AND REJECTED, and the
+                    # rejection is the informative part: it improves the
+                    # training fit (1.018 -> 0.918) and worsens leave-one-out
+                    # (1.204 -> 1.282), because the acids in this corpus are
+                    # not a class with respect to metabolism at all --
+                    # gabapentin is barely metabolised and diclofenac is
+                    # extensively metabolised, two thousandfold apart in
+                    # intrinsic clearance.  What determines hepatic turnover
+                    # is whether the molecule has a metabolisable site, which
+                    # neither a lipophilicity nor an ionisation term knows.
+                    # The candidate stays here so the rejection is re-run and
+                    # re-reported every calibration rather than remembered.
+                    ["clint_icpt", "clint_acid"],
+                    ["clint_icpt", "clint_logp", "clint_acid"],
+                    ["clint_icpt", "clint_logp", "clint_tpsa", "clint_acid"]],
         prior={k: DISPOSITION_DEFAULTS[k]
-               for k in ("clint_icpt", "clint_logp", "clint_tpsa")},
-        signs={"clint_logp": +1, "clint_tpsa": -1},
+               for k in ("clint_icpt", "clint_logp", "clint_tpsa",
+                         "clint_acid")},
+        # an acid is metabolised LESS by this route, not more, so a positive
+        # offset would be the symptom of fitting noise rather than a class
+        signs={"clint_logp": +1, "clint_tpsa": -1, "clint_acid": -1},
         ridge=1e-2,
     )
-    n_exact = int((~cen).sum())
+    n_exact = int((cen == 0).sum())
     return FitResult(
         name="clint", coefficients=sel["coefficients"],
         n=len(y_), train_rmse=sel["train_rmse"], loo_rmse=sel["loo_rmse"],
-        observed={(f"{n} (>=)" if c else n): v
+        observed={(f"{n} (>=)" if c > 0 else f"{n} (<=)" if c < 0 else n): v
                   for n, v, c in zip(names, y_.round(3).tolist(), censored)},
         dropped=dropped,
-        bounds=note,
+        bounds={**note, **split},
         scale=(f"log10(CLint uL/min/mg); {n_exact} exact + "
                f"{len(y_) - n_exact} lower bounds; " + sel["chosen"] + (
                    f" ({sel['note']})" if sel["note"] else "")),

@@ -2094,3 +2094,145 @@ and its total clearance from 33.3 to 29.0 mL/min/kg against a measured 16 --
 the rest of that miss is hepatic and still open. The two largest
 under-predictions left are cocaine (0.14x) and methylphenidate (0.38x), which
 are the two esters whose tissue hydrolysis this model names as absent.
+
+## The disposition corpus doubled, and the honest error went up
+
+Lombardo et al. 2013's supplementary rat table was retrieved -- the one the
+earlier pass could not get -- and with it a set of measured rat rows this
+corpus had no way to obtain otherwise. The additions, each with the primary
+study the compilation names:
+
+| | new measured rows |
+|---|---|
+| `pk.fu_plasma` | caffeine **0.96** (was 0.70), diclofenac **0.0056**, gabapentin **0.98** |
+| `pk.vss` | gabapentin 1.23, atenolol 5.40, caffeine 0.92, valproate 0.66, diclofenac 1.39 |
+| `pk.clearance` | gabapentin 9.5, atenolol 69.0, valproate 4.2, diclofenac 16.8, aspirin 87.0 |
+| `pk.fe_urine` | six rows, described in the section above |
+
+Caffeine's unbound fraction is the **fourth** row in this corpus found to be a
+human value entered as a rat one: the corpus said 0.70, the human figure in
+the adjacent column of the same table is 0.64, and two independent rat entries
+give 0.96 and 0.9837.
+
+**Two fits improved outright.** `fu` is now fitted for ACIDS as well as bases,
+because diclofenac and gabapentin are the third and fourth measured acids and
+four is the threshold the fit requires -- the branch had been carrying a
+textbook prior whose error on these rows is 1.408 log-odds units. Held out:
+`fu` 0.544 -> 0.486 -> **0.417** across the session. The acids turn out to
+bind on logP, not logD, which is what the fit's docstring argued from albumin
+chemistry before any acid was there to test it.
+
+**And the clearance fit got honestly worse, which is the result.** Three
+things happened at once:
+
+The measured `fe` rows let the non-renal part of a measured clearance be
+computed from a MEASUREMENT instead of by subtracting the model's own
+predicted renal clearance. Gabapentin's non-renal clearance is then
+9.5 x 0.002 = 0.019 mL/min/kg -- a near-zero intrinsic clearance, and the only
+one in the corpus. Subtracting the predicted renal clearance had thrown that
+row away entirely, because the prediction is slightly larger than the whole
+measured clearance and the remainder came out negative.
+
+A row like that is a CEILING, not a value: at an fe of 0.998 the non-renal
+remainder is two tenths of one per cent of a number known to two significant
+figures. The censoring machinery, which already entered flow-limited
+clearances as lower bounds, now takes signed bounds so it can enter this one
+as an upper bound -- the same hinge pointing the other way.
+
+With those rows in, the fitted sample spans **six log units** of intrinsic
+clearance, from gabapentin at -1.93 to haloperidol at >=3.94, and a single
+intercept-plus-logP line cannot cross that. Held-out error goes 0.671 ->
+**1.139**. The previous number was computed on a sample that had DROPPED every
+barely-metabolised compound, which is the same selection effect this file's own
+docstring warns about for the flow-limited ones, pointing the other way.
+
+| clearance predictions | n | geometric mean | within 2x |
+|---|---|---|---|
+| the original 11 rows, old fit | 11 | 0.74x | 64% |
+| the original 11 rows, this fit | 11 | 0.62x | 55% |
+| the five rows added today | 5 | 0.99x | 20% |
+| all sixteen | 16 | 0.71x | 44% |
+| all sixteen minus the two esters | 14 | 0.86x | 50% |
+
+So the model predicts the compounds it was built around about as well as
+before and the newly added polar and labile ones much worse, and the summary
+number falls because the corpus became more representative rather than because
+anything regressed. **A model that looks good on a corpus of lipophilic amines
+is not a model of a rat.**
+
+An acid class offset was offered to the clearance fit, by exact analogy with
+the unbound-fraction branches, and **leave-one-out rejected it**: training
+error improves from 1.018 to 0.918 and held-out error worsens from 1.204 to
+1.282. The acids here are not a class with respect to metabolism -- gabapentin
+is barely metabolised, diclofenac extensively, two thousandfold apart -- so the
+offset fits the acids present and predicts nothing about the next one. What
+determines hepatic turnover is whether a molecule has a metabolisable site,
+which no term available here knows. The candidate stays in the list so the
+rejection is re-run every calibration instead of remembered.
+
+One data-entry error of my own, caught by a prediction that disagreed in a
+suspicious direction: aspirin's clearance row was first entered at 3.8
+mL/min/kg, which is SALICYLIC ACID's -- its hydrolysis product, a different
+molecule. The model looked sevenfold fast on a row that was measuring
+something else. Aspirin's own measured rat clearance is 87 mL/min/kg, and the
+23-fold gap between the two is the clearest illustration in this corpus of why
+the blood hydrolysis route has to exist.
+
+## The indirect pathway had the wrong sign, and better exposure is what showed it
+
+Correcting the disposition data raised haloperidol's predicted clearance from
+28 to 48.5 mL/min/kg against a measured 60, which lowered its exposure to
+roughly the right level -- and a circuit test that had passed for the whole
+life of the project then failed. The two errors had been cancelling.
+
+At haloperidol 2 mg/kg iv the model gave, against the textbook signature of a
+D2 antagonist:
+
+| node | shipped | measured direction |
+|---|---|---|
+| indirect-pathway striatal neurons | 1.409x | increase -- correct |
+| **globus pallidus (GPe)** | **1.002x** | **decrease -- WRONG SIGN** |
+| **subthalamic nucleus** | **0.997x** | **increase -- WRONG SIGN** |
+
+The cause was a receptor in the wrong place. `pallidal_prototypic` carried a
+cyclase-to-excitability coupling of 0.60, the value a striatal projection
+neuron carries. D2 is Gi, so blocking it on the pallidal cell itself raises
+PKA and raises excitability, and that direct action cancelled -- then slightly
+outweighed -- the striatopallidal inhibition that is the mechanism of the drug.
+
+**The arithmetic shows how little it took.** GPe sits at 50 Hz with a
+striatopallidal weight of 2.60, and the indirect-pathway node moves from 1.2
+to about 1.7 Hz. The most that edge can deliver is
+
+    dx = -2.60 x 0.53 Hz = -1.37,  f'(x) at rest = 0.938  ->  -2.6%
+
+on a 50 Hz nucleus. A direct effect of a few per cent is therefore enough to
+reverse the sign of the entire pathway, and the test asserting GPe < 1.0 was
+passing on a margin of about 0.3%.
+
+**The fix is what the pallidal measurement supports, not what makes the test
+pass.** Iontophoretic dopamine in rat globus pallidus has "modest effects on
+the activity of pallidal neurons": 32 per cent of cells increased by 23 +/- 2
+per cent and 18 per cent decreased, so the population-average direct effect is
+small and bidirectional -- which is not what a coupling copied from a striatal
+MSN produces. At 0.20, four independent signs come right at once:
+
+| node | 0.60 | **0.20** | measured |
+|---|---|---|---|
+| GPe | 1.002 | **0.986** | decrease |
+| subthalamic nucleus | 0.997 | **1.016** | increase; +20% of cells' firing at haloperidol 0.2 mg/kg iv (Kreiss et al., subthalamic firing in the 6-OHDA rat) |
+| output nucleus (SNr) | 1.036 | **1.049** | increase |
+| indirect-pathway MSNs | 1.409 | 1.359 | increase |
+
+One parameter, four signs, three of which no test asserts.
+
+**What it still is not.** The dominant D2 locus in the globus pallidus is
+PRESYNAPTIC, on striatopallidal terminals, where blockade increases GABA
+release and so REINFORCES the inhibition instead of opposing it. This model
+has no presynaptic machinery at all -- no receptor modulates a projection
+weight anywhere in it -- so that mechanism is now a named absence. A
+somatodendritic receptor with a large gain was a worse approximation of it than
+a small one, which is the only claim being made here. The magnitudes also stay
+small: GPe falls 1.4 per cent where the drug's measured effect on the
+subthalamic nucleus is twenty, so the circuit's gains are weak even with every
+direction right, and that is the next thing this layer needs.

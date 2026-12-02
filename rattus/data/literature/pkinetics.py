@@ -240,7 +240,22 @@ _FU = flatten(
     series(_fu, [0.5], [0.08], compound="haloperidol"),
     series(_fu, [10.0], [0.05], compound="clozapine"),
     series(_fu, [10.0], [0.015], compound="fluoxetine"),
-    series(_fu, [10.0], [0.70], compound="caffeine"),
+    # MEASURED in the rat, replacing 0.70 -- the FOURTH row in this file that
+    # turned out to be a human value.  Human caffeine fu is 0.64 and sits in
+    # the adjacent column of the same compilation; the rat is barely bound at
+    # all, 0.96 and 0.9837 in two independent rat entries.
+    series(_fu, [10.0], [0.96], compound="caffeine",
+           evidence=Evidence.MEASURED,
+           citation="Callegari E, Becker SL, Chen X, et al. Use of a "
+                    "physiologically based pharmacokinetic model to study the "
+                    "time to reach brain equilibrium. J Pharmacol Exp Ther "
+                    "2005;313(3):1254-1262; tabulated with its rat Vss and "
+                    "clearance in Lombardo F et al. J Clin Pharmacol "
+                    "2013;53(2):178-191 supplementary data",
+           source="Callegari et al. 2005 via Lombardo et al. 2013",
+           note="a second rat entry in the same table gives 0.9837 (Bonati et "
+                "al., interspecies comparison). The human value in the "
+                "adjacent column is 0.64, which is what this row used to say"),
     series(_fu, [1.0], [0.10], compound="risperidone"),
     # MEASURED in the rat, and it replaces 0.07 -- which is the HUMAN value
     # (olanzapine is over 93% bound in human plasma).  The study that measured
@@ -302,7 +317,7 @@ _FU = flatten(
            evidence=Evidence.MEASURED,
            citation="Loscher W. Serum protein binding and pharmacokinetics "
                     "of valproate in man, dog, rat and mouse. J Pharmacol "
-                    "Exp Ther 1978;204(2):255-261. PMID 340640",
+                    "Exp Ther 1977;204(2):255-261. PMID 340640",
            source="Loscher 1978 (equilibrium dialysis, rat serum)",
            note="63.4% bound at therapeutic concentrations. Binding is "
                 "SATURABLE: the free fraction rises with concentration and "
@@ -310,6 +325,34 @@ _FU = flatten(
                 "not a constant. Corroborated at 0.335 (Huang et al. 2023, "
                 "Sci Rep 13:4688) and 0.28 (Semmes & Shen 1990, Pharm Res "
                 "7:461)"),
+    # diclofenac and gabapentin are the THIRD AND FOURTH measured acids, and
+    # four is the threshold at which `calibrate.fit_fu` will fit the acid
+    # branch instead of keeping a textbook prior that predicts valproate's
+    # unbound fraction as 0.969.  They also bracket the range: 0.0056 against
+    # 0.98, which is as wide as this corpus gets for any disposition quantity.
+    series(_fu, [10.0], [0.0056], compound="diclofenac",
+           evidence=Evidence.MEASURED,
+           citation="Lombardo F, Waters NJ, Argikar UA, et al. Comprehensive "
+                    "assessment of human pharmacokinetic prediction based on "
+                    "in vivo animal pharmacokinetic data, Part 2: Clearance. "
+                    "J Clin Pharmacol 2013;53(2):178-191, supplementary data "
+                    "(rat row, CAS 15307-86-5; fu determined in-house)",
+           source="Lombardo et al. 2013 supplementary table",
+           note="rat 0.0056 against human 0.0050 in the same row, so this is "
+                "one of the few compounds here whose binding does NOT differ "
+                "between the species. The same row gives rat Vss 1.39 L/kg "
+                "and clearance 16.8 mL/min/kg"),
+    series(_fu, [10.0], [0.98], compound="gabapentin",
+           evidence=Evidence.MEASURED,
+           citation="Radulovic LL, Turck D, von Hodenberg A, et al. "
+                    "Disposition of gabapentin (neurontin) in mice, rats, "
+                    "dogs and monkeys. Drug Metab Dispos 1995;23:441-448",
+           source="Radulovic et al. 1995",
+           note="the paper states 'binding to plasma proteins was < 3%' in "
+                "rat, human and monkey, so this is a lower bound on fu "
+                "entered at 0.98. An amino acid analogue that the plasma "
+                "does not hold onto -- which is why it is also the high "
+                "anchor of the `pk.fe_urine` set"),
     # ibuprofen: the second acid with a measured rat unbound fraction, which
     # is what the acid branch of the fu fit needs -- it has been holding a
     # textbook prior because one observation cannot fit a relationship.
@@ -353,6 +396,47 @@ _VSS = flatten(
                 "of 1.5 h. A plasma-basis volume is this divided by the "
                 "blood:plasma ratio, so comparing a plasma Vss against it "
                 "needs that factor (about 1.1-1.25 for a lipophilic base)"),
+    # From Lombardo et al. 2013's supplementary rat table, each with the
+    # primary study the compilation names.  These matter out of proportion to
+    # their number: before this session the corpus had NO volume observation
+    # at all, and a missing one is how a tenfold distribution error came to be
+    # claimed and believed.
+    series(_vss, [50.0], [1.23], compound="gabapentin", strain="rat",
+           citation="Vollmer KO, von Hodenberg A, Kolle EU. "
+                    "Arzneimittelforschung 1986;36(5):830-839. PMID 3730018; "
+                    "tabulated in Lombardo F et al. J Clin Pharmacol "
+                    "2013;53(2):178-191 supplementary data",
+           source="Vollmer et al. 1986 (iv 50 mg/kg, n=6)",
+           note="the compilation's own fit of the same curves gives 1.10 "
+                "L/kg; the primary reports 1.23 and a clearance of 9.5 "
+                "mL/min/kg. Linear over 4-500 mg/kg (Radulovic et al. 1995)"),
+    series(_vss, [5.0], [5.40], compound="atenolol", strain="rat",
+           citation="Belpaire FM, Rosseel MT, Vermeulen AM, De Smet F, "
+                    "Bogaert MG. Stereoselective pharmacokinetics of atenolol "
+                    "in the rat. Mech Ageing Dev 1993;67(1-2):201-210; "
+                    "tabulated in Lombardo et al. 2013 supplementary data",
+           source="Belpaire et al. 1993 via Lombardo et al. 2013",
+           note="enantiomers averaged, parameters from digitised plots, so "
+                "this row is weaker than one read from a table"),
+    series(_vss, [10.0], [0.92], compound="caffeine", strain="rat",
+           citation="Callegari E et al. J Pharmacol Exp Ther "
+                    "2005;313(3):1254-1262; tabulated in Lombardo et al. "
+                    "2013 supplementary data",
+           source="Callegari et al. 2005",
+           note="a second rat entry in the same table gives 0.83 L/kg"),
+    series(_vss, [200.0], [0.66], compound="valproate",
+           strain="Sprague-Dawley",
+           citation="Loscher W. J Pharmacol Exp Ther 1977;204(2):255-261; "
+                    "tabulated in Lombardo et al. 2013 supplementary data",
+           source="Loscher 1977 (slow iv 200 mg/kg, male SD 380-470 g)",
+           note="the same study measured this corpus's valproate unbound "
+                "fraction of 0.366, and its clearance of 4.2 mL/min/kg"),
+    series(_vss, [10.0], [1.39], compound="diclofenac", strain="rat",
+           citation="Lombardo et al. 2013 supplementary data, rat row CAS "
+                    "15307-86-5 (primary: Peris-Ribera et al., J Pharmacokinet "
+                    "Biopharm 1991;19:647; Prueksaritanont et al., Drug Metab "
+                    "Dispos 2006;34:1806-1810)",
+           source="Lombardo et al. 2013 supplementary table"),
     series(_vss, [1.0], [3.97], compound="methylphenidate",
            strain="Wistar",
            citation="Kotaki Y, Uchiyama M, Tanaka N, et al. Pharmacokinetics "
@@ -422,6 +506,58 @@ _CL = flatten(
            citation="Kotaki Y et al. Chem Pharm Bull 1988;36(8):3190-3195. "
                     "DOI 10.1248/cpb.36.3190",
            source="Kotaki et al. 1988 (iv 1 mg/kg)"),
+    # Renally cleared compounds, which is why they are worth having: their
+    # total clearance is close to their renal clearance, and renal clearance
+    # is the quantity the reabsorption term needs and that no paper reports
+    # directly.  Gabapentin eliminates up to 99.8% of a dose unchanged in
+    # urine, atenolol is predominantly renal with negligible binding.
+    series(_cl, [50.0], [9.5], compound="gabapentin", strain="rat",
+           evidence=Evidence.MEASURED,
+           citation="Vollmer KO et al. Arzneimittelforschung "
+                    "1986;36(5):830-839. PMID 3730018",
+           source="Vollmer et al. 1986 (iv 50 mg/kg, n=6)",
+           note="the compilation's refit of the same data gives 9.1; "
+                "metabolism is under 5% of the dose (Radulovic et al. 1995), "
+                "so this is very nearly a measured RENAL clearance"),
+    series(_cl, [5.0], [69.0], compound="atenolol", strain="rat",
+           evidence=Evidence.MEASURED,
+           citation="Belpaire FM et al. Mech Ageing Dev 1993;67(1-2):201-210; "
+                    "tabulated in Lombardo et al. 2013 supplementary data",
+           source="Belpaire et al. 1993 via Lombardo et al. 2013",
+           note="a population analysis of S(-)-atenolol in WKY rats gives "
+                "11.7 mL/min in a 294 g rat, about 40 mL/min/kg (van Steeg "
+                "et al., Br J Pharmacol 2007;151:356), so the two differ by "
+                "1.7x and this row carries that spread"),
+    series(_cl, [200.0], [4.2], compound="valproate",
+           strain="Sprague-Dawley", evidence=Evidence.MEASURED,
+           citation="Loscher W. J Pharmacol Exp Ther 1977;204(2):255-261",
+           source="Loscher 1977 (slow iv 200 mg/kg)"),
+    series(_cl, [10.0], [16.8], compound="diclofenac", strain="rat",
+           evidence=Evidence.MEASURED,
+           citation="Lombardo et al. 2013 supplementary data, rat row CAS "
+                    "15307-86-5",
+           source="Lombardo et al. 2013 supplementary table"),
+    # ASPIRIN, not its metabolite.  This row was first entered at 3.8
+    # mL/min/kg, which is SALICYLIC ACID's clearance -- aspirin's hydrolysis
+    # product, a different molecule that the model is not simulating when it
+    # is handed aspirin.  Scoring the parent against the metabolite's number
+    # made the model look sevenfold fast; it is the same mistake as a human
+    # value entered as a rat one, caught the same way, by a prediction that
+    # disagreed in a suspicious direction.
+    series(_cl, [10.0], [87.0], compound="aspirin", strain="rat",
+           evidence=Evidence.MEASURED,
+           citation="Wientjes MG, Levy G. Nonlinear pharmacokinetics of "
+                    "aspirin in rats. J Pharmacol Exp Ther "
+                    "1988;245(3):809-815; tabulated in Lombardo et al. 2013 "
+                    "supplementary data (rat row, CAS 50-78-2)",
+           source="Wientjes & Levy 1988 via Lombardo et al. 2013",
+           note="87 mL/min/kg against 3.8 for salicylic acid in the same "
+                "species (J Pharmacobiodyn 1984;7:929, normal rats, rising to "
+                "12.2 in analbuminemic rats): a 23-fold difference between a "
+                "labile ester and the acid it becomes, and the clearest "
+                "illustration in this corpus of why the blood hydrolysis "
+                "route has to exist. Aspirin's kinetics are also NON-LINEAR, "
+                "so this value belongs to its dose"),
     series(_cl, [3.0], [41.7], compound="donepezil",
            strain="hairless rat", evidence=Evidence.MEASURED,
            citation="Kim JH et al. Biomol Ther 2018;26(3):274-281. "

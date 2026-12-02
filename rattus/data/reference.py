@@ -555,7 +555,11 @@ FU_PLASMA_REFERENCE: dict[str, float] = {
     "olanzapine": 0.598,      # Huang et al. 2023; was 0.07, the human value
     "risperidone": 0.10, "sulpiride": 0.60, "raclopride": 0.30,
     "amphetamine": 0.80, "cocaine": 0.10, "fluoxetine": 0.05,
-    "imipramine": 0.09, "citalopram": 0.20, "caffeine": 0.70,
+    "imipramine": 0.09, "citalopram": 0.20,
+    "caffeine": 0.96,         # Callegari et al. 2005; was 0.70, near the
+                              # human 0.64 rather than the rat 0.96-0.98
+    "diclofenac": 0.0056,     # Lombardo et al. 2013 supplementary, rat row
+    "gabapentin": 0.98,       # Radulovic et al. 1995, binding under 3%
     "quinpirole": 0.70, "SCH-23390": 0.25,
     "diazepam": 0.196,        # Friedman et al. 1986; was 0.04
     "ketamine": 0.435,        # Wang et al. 2025

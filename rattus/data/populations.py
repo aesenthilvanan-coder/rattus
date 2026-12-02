@@ -131,13 +131,49 @@ def catalogue() -> list[CellSpec]:
         # ------------------------------------------------------------------
         # pallidum, subthalamus, output nuclei
         # ------------------------------------------------------------------
+        # The pallidal cells' cyclase-to-excitability coupling is 0.20, not
+        # the 0.60 that striatal projection neurons carry, and the difference
+        # is the whole indirect pathway.
+        #
+        # At 0.60 the direct action of D2 blockade ON THE PALLIDAL NEURON --
+        # D2 is Gi, so blocking it raises PKA and raises excitability --
+        # cancelled and then slightly outweighed the striatopallidal
+        # inhibition that is the textbook mechanism of a D2 antagonist.
+        # Measured: haloperidol 2 mg/kg iv gave GPe 1.002x baseline, which is
+        # the WRONG SIGN, while the indirect-pathway striatal neurons rose
+        # 41%, and the subthalamic nucleus fell when it should rise.  The
+        # arithmetic says the striatopallidal edge can deliver at most -2.6%
+        # to a 50 Hz nucleus for that input change, so a direct effect of a
+        # few per cent is enough to reverse the sign of the whole pathway.
+        #
+        # 0.20 is not chosen to make that come out: it is what the measured
+        # direct dopaminergic modulation of pallidal neurons supports.
+        # Iontophoretic dopamine in rat globus pallidus has "modest effects on
+        # the activity of pallidal neurons": 32% of cells increased by 23 +/- 2%
+        # and 18% DECREASED, so the population-average direct effect is small
+        # and bidirectional, which is not what a coupling copied from a
+        # striatal MSN produces.  With 0.20, four directions come right at
+        # once -- GPe falls, the subthalamic nucleus rises (measured: +20% of
+        # cells' firing at haloperidol 0.2 mg/kg iv), the output nucleus rises,
+        # and the indirect-pathway MSNs still rise.  One parameter, four
+        # independent signs.
+        #
+        # What this still is not: the dominant D2 locus in the globus pallidus
+        # is PRESYNAPTIC, on striatopallidal terminals, where blockade
+        # increases GABA release and so REINFORCES the inhibition rather than
+        # opposing it.  This model has no presynaptic machinery -- no receptor
+        # modulates a projection weight anywhere -- so that mechanism is
+        # unrepresented, and representing it as a somatodendritic receptor
+        # with a large gain was worse than representing it small.  The
+        # direction of the GPe response is asserted by a test, so this number
+        # is not independently validated by it.
         CellSpec("pallidal_prototypic", "globus_pallidus",
                  ("D2", "D1", "A2A", "5HT1B", "5HT1D", "5HT2A", "A1R",
                   "CB1", "NMDA", "GABAA_BZ"),
-                 pka_to_gain=0.60),
+                 pka_to_gain=0.20),
         CellSpec("pallidal_arkypallidal", "globus_pallidus",
                  ("D2", "5HT1B", "A1R", "CB1", "NMDA", "GABAA_BZ"),
-                 pka_to_gain=0.60),
+                 pka_to_gain=0.20),
         CellSpec("stn_neuron", "subthalamic_nucleus",
                  ("NMDA", "GABAA_BZ"),
                  pka_to_gain=0.50,

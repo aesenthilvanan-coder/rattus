@@ -139,6 +139,10 @@ DISPOSITION_DEFAULTS: dict[str, float] = {
     "clint_icpt": 0.90,
     "clint_logp": 0.45,
     "clint_tpsa": -0.008,
+    # Class offset for carboxylic acids in the intrinsic-clearance prior; zero
+    # until the calibration installs one, so the shipped prior is unchanged
+    # for every compound unless leave-one-out says the term belongs.
+    "clint_acid": 0.0,
 }
 
 #: Coefficients that did not exist when the calibration file format was first
@@ -638,8 +642,22 @@ def derive_disposition(cmp: Compound, *, measured_fu: float | None = None,
     else:
         # lipophilicity-driven prior for microsomal turnover, scaled to the
         # whole rat liver.  Explicitly the weakest parameter in the model.
+        # The acid term is a class offset, not a descriptor, and it is here
+        # for the same reason the unbound-fraction fit has separate acid and
+        # base branches: the two classes are handled by different enzymes.  A
+        # carboxylic acid is largely conjugated -- glucuronidated, or
+        # beta-oxidised -- rather than oxidised by cytochrome P450, and
+        # microsomal turnover measured on a P450 substrate does not describe
+        # it.  With acids in the corpus a single lipophilicity line had to
+        # pass near gabapentin, which is barely metabolised at all, and
+        # haloperidol, which is cleared at hepatic blood flow, and it served
+        # neither.  Whether the offset earns its place is decided by
+        # leave-one-out in `calibrate.fit_clint`, not here.
+        acid = 1.0 if (d.strongest_acid_pka is not None
+                       and d.strongest_acid_pka < 7.0) else 0.0
         log_clint_ul_min_mg = (C["clint_logp"] * cmp.logp + C["clint_icpt"]
-                               + C["clint_tpsa"] * d.tpsa)
+                               + C["clint_tpsa"] * d.tpsa
+                               + C["clint_acid"] * acid)
         clint_ul_min_mg = float(np.clip(10 ** log_clint_ul_min_mg, 0.3, 3000.0))
         mg_microsomal_protein_per_g_liver = 45.0
         liver_g = V_FRACTION["liver"] * bw_kg * 1000.0
