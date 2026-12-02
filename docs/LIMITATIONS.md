@@ -154,14 +154,40 @@ missing rather than a coefficient that is wrong.
   contained human values. Two rows is not a calibration set: they are enough
   to refute a tenfold claim and not enough to fit a coefficient to.
 - **Clearance is the exposure leg still missing a mechanism, and for an ester
-  it is structural.** Cocaine's measured total clearance is 195-204 mL/min/kg
-  (Booze et al. 1997, arterial sampling), four times this model's hepatic
-  blood flow of 45 mL/min/kg, so no hepatic term can reach it: cocaine is
-  hydrolysed by plasma and tissue esterases and the model has no extrahepatic
-  elimination route at all. Methylphenidate is the other ester in the corpus.
-  Until that route exists, every ester's exposure is over-predicted by however
-  much of its clearance is non-hepatic, and no fit to `pk.clearance` can
-  absorb it without pushing the hepatic term past blood flow.
+  it is structural.** Six of the corpus's eleven measured clearances are now
+  at or above hepatic blood flow (45 mL/min/kg here), so the well-stirred
+  inversion is singular for more than half of them and they enter the
+  calibration as lower bounds rather than values. Two are beyond any hepatic
+  term at all: cocaine at 195-204 mL/min/kg (Booze et al. 1997, arterial
+  sampling) and methylphenidate at 111.5 (Kotaki et al. 1988), four times and
+  two and a half times the flow that delivers the drug to the liver.
+  Both are esters, 35-40% of a methylphenidate dose comes back de-esterified
+  (Egger et al. 1981), and a blood hydrolysis route now exists.
+- **The blood hydrolysis route does not close that gap, and the measurement
+  says why.** Cocaine's hydrolysis in rat blood is SLOW -- a blood degradation
+  clearance of 0.056 mL/min/kg (Sukbuntherng et al. 1996), a plasma half-life
+  over five hours -- so the route accounts for 0.03% of its clearance and the
+  model still predicts 27 against a measured 201. Rat plasma carboxylesterase
+  is about eighty times the human level but rat plasma butyrylcholinesterase,
+  the enzyme for cocaine's benzoyl ester, is about thirty times LOWER
+  (Rudakova et al. 2011): cocaine is a poor substrate for the esterase rat
+  blood has and needs the one it lacks. Its hydrolysis is hepatic and tissue
+  esterase, **and no retrieved source measures a tissue hydrolysis rate in the
+  rat**, so tissue hydrolysis is a named absence here rather than a plasma
+  number applied where it was not measured. Methylphenidate's blood rate has
+  not been measured either, so its route reports itself absent and its
+  clearance row stands as a demand for the experiment. Until a tissue rate
+  exists, every ester's exposure is over-predicted by however much of its
+  clearance is hydrolytic, and no fit to `pk.clearance` can absorb it without
+  pushing the hepatic term past blood flow.
+- **The intraperitoneal absorption cap is two to three times too fast against
+  the only two measured times to peak in the corpus** -- 7 min predicted
+  against 15 measured for amphetamine, 6 against 20 for morphine. It is a
+  perfusion limit of ninety seconds, it binds for most compounds here, and it
+  cannot simply be slowed: a sweep of it moves the whole Cmax distribution
+  without narrowing it and breaks the two compounds whose Cmax currently
+  agrees. The two `pk.tmax_plasma` rows exist so that this parameter is scored
+  against a time rather than inferred from a concentration.
 - **A releaser's regional pattern now comes from the right place, and its
   magnitude is right in the sparse terminal fields and twice too low in the
   dense ones.** Three things were wrong at once and they were compensating.

@@ -563,6 +563,48 @@ FU_PLASMA_REFERENCE: dict[str, float] = {
     "ibuprofen": 0.055,       # Shah & Jung 1987
 }
 
+#: Measured first-order hydrolysis half-life in RAT BLOOD or PLASMA, minutes.
+#:
+#: The rate for the blood hydrolysis route, which exists only where it was
+#: measured.  Rat blood is a genuine eliminating organ for a carboxylesterase
+#: substrate -- its plasma carboxylesterase activity is about eighty times the
+#: human level (Rudakova et al. 2011, Bull Exp Biol Med 152:73) -- but which
+#: esters it hydrolyses fast is not predictable from the structure, and the
+#: measured values below span four orders of magnitude.
+#:
+#: Cocaine is the instructive entry and the reason this table is annotated
+#: rather than bare. Its blood hydrolysis is SLOW, so this route explains
+#: essentially none of its clearance: the measurement contributes about 0.06
+#: mL/min/kg against a measured systemic clearance of 201. Rat plasma
+#: butyrylcholinesterase, the enzyme that cleaves cocaine's benzoyl ester, is
+#: about thirty times LOWER than human even while plasma carboxylesterase is
+#: eighty times higher; adding horse-serum cholinesterase to rat plasma cuts
+#: cocaine's half-life from over five hours to under five minutes, which is
+#: how little of the enzyme is natively there. So cocaine's rapid clearance is
+#: hepatic and tissue esterase, not blood esterase, and no retrieved source
+#: measures that tissue rate in the rat. Entering the blood number here is
+#: what makes the remaining gap explicit instead of letting a plausible
+#: mechanism absorb it.
+BLOOD_HYDROLYSIS_HALF_LIFE_MIN: dict[str, float] = {
+    # Sukbuntherng J, Martin C, Pak CC, Mayersohn M. J Pharm Sci
+    # 1996;85(6):567-571, DOI 10.1021/js960026h: whole blood, male
+    # Sprague-Dawley, 37 C, 500-4000 ng/mL, first-order and
+    # concentration-independent.  The paper reports a blood degradation
+    # clearance of 0.056 +/- 0.003 mL/min/kg "assuming blood volume to be 64
+    # mL/kg", which is a rate constant of 8.75e-4 per min, so a half-life of
+    # 792 min.  The authors' own comment: "a value considerably smaller than
+    # estimates of systemic clearance."
+    "cocaine": 792.0,
+    # Bakar SK, Niazi S. J Pharm Sci 1983;72(9):1024-1026, DOI
+    # 10.1002/jps.2600720914: freshly drawn rat whole blood, half-life about
+    # 13 min, thirteen times faster than in plasma.  Bahar & Imai (Drug Metab
+    # Dispos 2013;41:1450) show carboxylesterase accounts for about 85% of rat
+    # plasma aspirin hydrolysis, which is the species difference above acting
+    # on a compound that is actually a substrate for it.
+    "aspirin": 13.0,
+}
+
+
 def _merge_panel() -> None:
     """Fold the extended target panel into the primary tables.
 

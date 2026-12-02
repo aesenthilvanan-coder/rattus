@@ -121,6 +121,10 @@ class CompoundSpec:
     #: optional measured values that override the structure-derived priors
     measured_fu_plasma: float | None = None
     measured_clint_ml_min: float | None = None
+    #: Measured first-order hydrolysis half-life in rat blood, minutes.  Left
+    #: unset, the reference table is consulted and the route stays off if the
+    #: compound is not in it: a rate on an elimination route is never guessed.
+    measured_blood_hydrolysis_t_half_min: float | None = None
     measured_kp_uu_brain: float | None = None
     #: measured affinities, {target: pKi}; these override the QSAR entirely
     measured_pki: dict[str, float] = field(default_factory=dict)
@@ -350,6 +354,12 @@ class VirtualRat:
                 or ref.FU_PLASMA_REFERENCE.get(spec.name.lower()),
                 measured_clint_ml_min=spec.measured_clint_ml_min,
                 measured_kp_uu=spec.measured_kp_uu_brain,
+                # the blood hydrolysis route turns on only where a rate was
+                # measured; see ref.BLOOD_HYDROLYSIS_HALF_LIFE_MIN
+                measured_blood_hydrolysis_half_life_min=(
+                    spec.measured_blood_hydrolysis_t_half_min
+                    or ref.BLOOD_HYDROLYSIS_HALF_LIFE_MIN.get(
+                        spec.name.lower())),
             )
             for d in spec.doses:
                 doses.append(Dose.mg_per_kg(

@@ -372,19 +372,31 @@ class DispositionParameters:
     #: magnitude over the first quarter of an hour.
     ka_ip: float = 0.0
     ka_sc: float = 0.0
-    #: First-order hydrolysis rate constant, 1/s, applied to drug wherever it
-    #: is -- blood and every perfused tissue alike.  Zero unless a measured
-    #: in vitro or in vivo hydrolysis rate was supplied for the compound.
+    #: First-order hydrolysis rate constant in BLOOD, 1/s, applied to the
+    #: central pool only.  Zero unless a measured rat blood or plasma
+    #: hydrolysis rate was supplied for the compound.
     #:
     #: This is the model's only elimination route outside the liver and the
     #: kidney, and it exists because a measured rat clearance can be several
     #: times hepatic blood flow, which no hepatic term can reach however large
     #: its intrinsic clearance: at the flow limit the liver cannot clear what
-    #: is not delivered to it.  Rat plasma and rat tissues carry
-    #: carboxylesterase activity that human plasma does not, so for an ester
-    #: the enzyme is everywhere the drug is, and a loss term in every
-    #: compartment is the mechanism rather than a correction.  Being
-    #: proportional to amount rather than to flow, it has no ceiling.
+    #: is not delivered to it.  Rat plasma carries carboxylesterase activity
+    #: about eighty times the human level (Rudakova et al. 2011), so for a
+    #: carboxylesterase substrate the blood itself is an eliminating organ --
+    #: clevidipine's in vitro half-life in rat blood is 0.6 min, which alone
+    #: is a clearance above hepatic blood flow.
+    #:
+    #: **It is applied to the central compartment and NOT to the tissues, and
+    #: that restriction is the whole lesson of parameterising it.** The first
+    #: version of this route applied the rate everywhere the drug was, which
+    #: looked like the more mechanistic choice -- an esterase is not an organ.
+    #: But every measured rate available is a BLOOD or PLASMA rate, and the
+    #: drug in blood is a few per cent of the drug in the body, so applying a
+    #: plasma-measured constant body-wide multiplies its clearance by
+    #: Vss/V_blood: for cocaine, fifty-fold. Tissue hydrolysis is real and is
+    #: probably what clears cocaine, but nothing retrieved measures its rate
+    #: in the rat, so it is a NAMED ABSENCE here rather than a plasma number
+    #: applied where it was not measured.
     k_hydrolysis: float = 0.0
     fu_tissue: dict[str, float] = field(default_factory=dict)
     provenance: dict[str, str] = field(default_factory=dict)
@@ -414,12 +426,12 @@ class DispositionParameters:
         cl_blood = q_hep * clint_b / max(q_hep + clint_b, 1e-12)
         # blood clearance back to a plasma clearance, plus glomerular filtration
         cl_plasma = cl_blood * self.blood_plasma_ratio + self.cl_renal
-        # Hydrolysis is distributed, so its clearance is the rate constant
-        # times the volume the drug occupies -- not times a blood flow.  That
-        # is why it can exceed hepatic blood flow, and why a compound with a
-        # large distribution volume AND an esterase substrate group can be
-        # cleared faster than the liver could ever clear it.
-        cl_plasma += self.k_hydrolysis * self.volume_of_distribution_ml(bw_kg)
+        # Hydrolysis in blood: a rate constant times the volume it acts in,
+        # which is the central pool and not the whole body -- see
+        # `k_hydrolysis`.  It is not a flow, so it has no ceiling at hepatic
+        # blood flow, but it is also not large unless the compound is rapidly
+        # hydrolysed in blood specifically.
+        cl_plasma += self.k_hydrolysis * V_FRACTION["plasma"] * bw_kg * 1000.0
         return cl_plasma * 60.0 / bw_kg
 
     def volume_of_distribution_ml(self, bw_kg: float = 0.25) -> float:
@@ -461,7 +473,7 @@ class DispositionParameters:
 def derive_disposition(cmp: Compound, *, measured_fu: float | None = None,
                        measured_clint_ml_min: float | None = None,
                        measured_kp_uu: float | None = None,
-                       measured_hydrolysis_half_life_min: float | None = None,
+                       measured_blood_hydrolysis_half_life_min: float | None = None,
                        bw_kg: float = 0.25) -> DispositionParameters:
     d = cmp.desc
     logp = cmp.logp
@@ -604,22 +616,26 @@ def derive_disposition(cmp: Compound, *, measured_fu: float | None = None,
     ka_sc = parenteral_ka(ka, "sc")
     prov["ka_parenteral"] = "derived:serosal_area_and_perfusion_limit"
 
-    # --- hydrolysis, which is measured or absent -------------------------
+    # --- hydrolysis in blood, which is measured or absent ----------------
     # There is no structure-to-rate relationship here on purpose.  Ester
-    # lability spans orders of magnitude between compounds that look alike --
-    # a dihydropyridine diester is cleared by cytochrome P450 while an aryl
-    # ester vanishes in rat blood in minutes -- and a guessed rate on a route
-    # with no flow ceiling could remove a dose as fast as the arithmetic
-    # allowed.  So the rate comes from a measurement or the route is off, and
-    # the structural count below exists to make the second case VISIBLE
-    # rather than silent: a compound with a hydrolysable ester and no measured
-    # rate is a known missing elimination route, not a compound without one.
+    # lability in rat blood spans FOUR ORDERS of magnitude between compounds
+    # that look alike: clevidipine 0.6 min, aspirin 13 min, spironolactone
+    # 12 min in plasma, cocaine over 5 HOURS -- and cocaine is the one with
+    # the fastest systemic clearance of the four, because its hydrolysis
+    # happens in tissue and not in blood.  A guessed rate here would be a
+    # guess spanning four orders of magnitude on an elimination route.  So
+    # the rate comes from a measurement or the route is off, and the
+    # structural count below exists to make the second case VISIBLE rather
+    # than silent: a compound with a hydrolysable ester and no measured rate
+    # is a known missing elimination route, not a compound without one.
     esters = carboxylic_ester_groups(cmp.mol) if cmp.mol is not None else 0
     k_hyd = 0.0
-    if measured_hydrolysis_half_life_min:
-        k_hyd = math.log(2.0) / (float(measured_hydrolysis_half_life_min) * 60.0)
+    if measured_blood_hydrolysis_half_life_min:
+        k_hyd = math.log(2.0) / (
+            float(measured_blood_hydrolysis_half_life_min) * 60.0)
         prov["hydrolysis"] = (
-            f"measured:t_half_{measured_hydrolysis_half_life_min:g}_min"
+            f"measured:blood_t_half_"
+            f"{measured_blood_hydrolysis_half_life_min:g}_min"
             f"; {esters} ester group{'' if esters == 1 else 's'}")
     elif esters:
         prov["hydrolysis"] = (
@@ -925,9 +941,11 @@ class PharmacokineticsEngine(BaseEngine):
         # met the enzyme.
         k_hyd = self.disp.k_hydrolysis
         if k_hyd > 0.0:
+            # the central pool and the brain's vascular space are blood; the
+            # tissues are not, and a blood-measured rate does not belong in
+            # them (see `DispositionParameters.k_hydrolysis`)
             hyd_total = 0.0
-            for tis in ("plasma", "gut", "liver", "brain_vascular", "brain",
-                        "heart", "kidney", "muscle", "fat", "rest"):
+            for tis in ("plasma", "brain_vascular"):
                 flux = k_hyd * A[idx[tis]]
                 d[idx[tis]] -= flux
                 hyd_total += flux

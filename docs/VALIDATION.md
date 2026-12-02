@@ -1753,28 +1753,65 @@ carboxylesterase activity that human plasma essentially lacks, and cocaine is
 an ester.
 
 `rattus/engines/pharmacokinetics.py` now has one: a first-order hydrolysis
-loss applied to the drug **wherever it is**, plasma and every perfused tissue
-alike, draining to `cleared_other`. Because it is proportional to amount
-rather than to flow, it has no ceiling, and its clearance is the rate constant
-times the distribution volume:
+loss in BLOOD, draining to `cleared_other`. Being proportional to amount
+rather than to flow it has no ceiling, so a rapidly hydrolysed ester can be
+cleared faster than any liver could clear it -- clevidipine's measured
+half-life in rat blood is 0.6 min, which on its own is a clearance of 36
+mL/min/kg from a compartment holding three per cent of body volume.
 
-| cocaine hydrolysis t1/2 | predicted total clearance |
+**The first version of this route applied the rate everywhere the drug was,
+and the measurements corrected it.** "An esterase is not an organ" sounded
+like the more mechanistic choice. But every rate that exists to put in it is a
+BLOOD or PLASMA rate, and the drug in blood is a few per cent of the drug in
+the body, so applying a plasma-measured constant body-wide multiplies its
+clearance by Vss/V_blood -- fiftyfold for cocaine. The route is now applied to
+the central pool and the brain's vascular space, and tissue hydrolysis is a
+named absence rather than a plasma number used where it was not measured.
+A test holds the distinction, because the error is invisible in the output:
+both versions produce a plausible-looking clearance.
+
+### And the measurement refutes the mechanism for cocaine itself
+
+Having built the route for cocaine, the measured rate says it is not
+cocaine's answer:
+
+| | measured |
 |---|---|
-| route off (as shipped) | 29 mL/min/kg |
-| 60 min | 47 |
-| 30 min | 66 |
-| 15 min | 104 |
-| 11 min | 132 |
+| cocaine in rat whole blood, 37 C | **blood degradation clearance 0.056 +/- 0.003 mL/min/kg**, first-order, concentration-independent (Sukbuntherng et al. 1996, J Pharm Sci 85:567) |
+| cocaine in rat plasma | half-life **over 5 hours**; adding horse-serum cholinesterase cuts it to under 5 min (Carmona et al. 1998) |
+| cocaine's measured systemic clearance | 195-204 mL/min/kg (Booze et al. 1997) |
 
-Hepatic blood flow is 45, so the route does what no hepatic term could.
+The blood route accounts for **0.03 per cent** of it, and the authors of the
+blood study say so themselves: "a value considerably smaller than estimates of
+systemic clearance". The species difference is real but points the other way
+from the guess: rat plasma carboxylesterase is about **eighty times** the
+human level, and rat plasma butyrylcholinesterase -- the enzyme that cleaves
+cocaine's benzoyl ester -- is about **thirty times LOWER** than human
+(Rudakova et al. 2011). Cocaine is a poor substrate for the esterase rat blood
+has a lot of, and the enzyme it needs is the one rat blood lacks. Its rapid
+clearance is hepatic and tissue esterase, and no retrieved source measures
+that tissue rate in the rat.
+
+So cocaine's blood rate is entered (792 min half-life) and its clearance stays
+at 27 mL/min/kg against a measured 201. That is the honest state: the route
+exists, it is measured where it was measured, and the remaining fourfold gap
+above hepatic blood flow is now attributed to a specific unrepresented
+mechanism -- tissue hydrolysis -- instead of being absorbed by a plausible
+one. Measured rat blood half-lives span four orders of magnitude for esters
+that look alike (clevidipine 0.6 min, aspirin 13, spironolactone 12 in plasma,
+cocaine over 300), which is why no structure-to-rate relationship is offered.
+
+**Methylphenidate is the same story with the gap still open.** Its measured rat
+clearance is 111.5 mL/min/kg (Kotaki et al. 1988), two and a half times
+hepatic blood flow, and 35-40 per cent of a dose comes back as ritalinic acid,
+the de-esterified metabolite (Egger et al. 1981). Its blood hydrolysis rate
+has not been measured, so its route reports itself absent, and that row now
+sits in the corpus as a standing demand for the measurement.
 
 **The rate is measured or the route is off, and that is not caution for its own
-sake.** Ester lability spans orders of magnitude between compounds that look
-alike: remifentanil's in vitro half-life in rat blood is 0.6 min, aspirin's is
-about 13 min, and a dihydropyridine diester is not hydrolysed appreciably at
-all but cleared by cytochrome P450. On a route with no flow ceiling a guessed
-rate could remove a dose as fast as the arithmetic allowed. So there is no
-structure-to-rate relationship here. What the structure decides is whether the
+sake.** On a route with no flow ceiling a guessed rate could remove a dose as
+fast as the arithmetic allowed, and the four-order spread above is what a
+guess would have to span. So there is no structure-to-rate relationship here. What the structure decides is whether the
 route is EXPECTED: `chem.carboxylic_ester_groups` counts hydrolysable esters
 from the molecular graph, and a compound that has one without a measured rate
 is reported as a known missing route --

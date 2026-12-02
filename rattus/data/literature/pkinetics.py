@@ -107,6 +107,25 @@ _CMAX = flatten(
                 "Replaces a consensus 0.31 uM, nearly sevenfold lower"),
     series(_cmax, [2.0], [0.37], compound="donepezil"),
     series(_cmax, [10.0], [1.6], compound="ketamine"),
+    # The nearest ip dose anyone has published a NUMBER for is 30 mg/kg, so
+    # this is a second ketamine row rather than a replacement.  Worth having
+    # for a reason beyond the value: the figure usually quoted for 10 mg/kg
+    # ip, 0.55-1 ug/mL, is from MICE, and substituting it would have been a
+    # species error of exactly the kind three fu rows in this file already
+    # made.
+    series(_cmax_m, [30.0], [3.28], compound="ketamine",
+           strain="Sprague-Dawley",
+           citation="Chen L, Wang X, Lin Z, et al. Pharmacokinetic "
+                    "interaction study of ketamine and rhynchophylline in "
+                    "rat plasma by UPLC-MS/MS. Biomed Res Int "
+                    "2018;2018:6562309. DOI 10.1155/2018/6562309",
+           source="Chen et al. 2018 (ketamine alone arm)",
+           note="779.5 +/- 212.6 ng/mL, converted at 237.73 g/mol. The paper "
+                "does not state total or unbound; it is entered as TOTAL "
+                "because the assay is a direct plasma extraction with no "
+                "ultrafiltration or dialysis step, which is what total means "
+                "-- an inference about the method, recorded here so it can be "
+                "overruled, not a reading chosen because it scores better"),
     series(_cmax, [5.0], [0.85], compound="methylphenidate"),
     series(_cmax, [10.0], [1.9], compound="valproate"),
     series(_cmax, [1.0], [0.12], compound="diazepam"),
@@ -316,6 +335,30 @@ _VSS = flatten(
                 "of 1.5 h. A plasma-basis volume is this divided by the "
                 "blood:plasma ratio, so comparing a plasma Vss against it "
                 "needs that factor (about 1.1-1.25 for a lipophilic base)"),
+    series(_vss, [1.0], [3.97], compound="methylphenidate",
+           strain="Wistar",
+           citation="Kotaki Y, Uchiyama M, Tanaka N, et al. Pharmacokinetics "
+                    "of methylphenidate in the rat. Chem Pharm Bull "
+                    "1988;36(8):3190-3195. DOI 10.1248/cpb.36.3190",
+           source="Kotaki et al. 1988 (iv 1 mg/kg, male Wistar 270-310 g)",
+           note="3965.7 +/- 607.0 mL/kg. The same study measured a plasma "
+                "clearance of 111.5 mL/min/kg, which is two and a half times "
+                "this model's hepatic blood flow -- methylphenidate is the "
+                "corpus's second ester whose clearance a liver cannot "
+                "produce, and 80% of a dose is recovered as the "
+                "de-esterified metabolite (Faraj et al. 1974)"),
+    series(_vss, [3.0], [5.1], compound="donepezil",
+           strain="hairless rat",
+           citation="Kim JH, Choi SH, Kwon JS, et al. The effects of "
+                    "donepezil, an acetylcholinesterase inhibitor, on "
+                    "impaired learning and memory in rodents. Biomol Ther "
+                    "2018;26(3):274-281. DOI 10.4062/biomolther.2017.274",
+           source="Kim et al. 2018 (iv bolus 3 mg/kg, hairless rats)",
+           note="5.1 +/- 3.2 L/kg, reported as 'volume of distribution' "
+                "rather than explicitly as Vss, with a clearance of 2501 "
+                "mL/h/kg (41.7 mL/min/kg) and a plasma Cmax of 1147 ng/mL. "
+                "The standard deviation is 63% of the mean, so this row "
+                "constrains an order of magnitude and not much more"),
     series(_vss, [1.0], [3.2], compound="cocaine",
            strain="Sprague-Dawley",
            citation="Booze RM, Lehner AF, Wallace DR, Welch MA, Mactutus CF. "
@@ -352,6 +395,21 @@ _CL = flatten(
                 "so two copies of a held-out row would still have been in the "
                 "training set"),
     series(_cl, [0.5], [60.0], compound="haloperidol"),
+    # 111.5 mL/min/kg, two and a half times hepatic blood flow in this model.
+    # Like cocaine's, it is unreachable by any hepatic term, and for the same
+    # reason: methylphenidate is an ester and 80% of a dose comes back as
+    # ritalinic acid (Faraj et al. 1974, JPET 191:535).
+    series(_cl, [1.0], [111.5], compound="methylphenidate",
+           strain="Wistar", evidence=Evidence.MEASURED,
+           citation="Kotaki Y et al. Chem Pharm Bull 1988;36(8):3190-3195. "
+                    "DOI 10.1248/cpb.36.3190",
+           source="Kotaki et al. 1988 (iv 1 mg/kg)"),
+    series(_cl, [3.0], [41.7], compound="donepezil",
+           strain="hairless rat", evidence=Evidence.MEASURED,
+           citation="Kim JH et al. Biomol Ther 2018;26(3):274-281. "
+                    "DOI 10.4062/biomolther.2017.274",
+           source="Kim et al. 2018 (iv bolus 3 mg/kg)",
+           note="2501 +/- 1518 mL/h/kg converted to mL/min/kg"),
     series(_cl, [10.0], [55.0], compound="clozapine"),
     series(_cl, [10.0], [20.0], compound="fluoxetine"),
     series(_cl, [10.0], [16.0], compound="caffeine"),
