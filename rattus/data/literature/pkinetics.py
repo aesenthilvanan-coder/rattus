@@ -96,6 +96,30 @@ _CMAX = flatten(
            source="Slezak et al. 2018",
            note="122.5 +/- 16.6 ng/mL, converted at 135.21 g/mol; Tmax 15 min"),
     series(_cmax, [10.0], [2.3], compound="cocaine"),
+    # INTRAVENOUS, and the only rows in this corpus that test the first
+    # minute.  An intravenous bolus has no absorption at all, so these
+    # separate the model's distribution from its absorption -- the two
+    # explanations for an early plasma peak that no extravascular row can
+    # tell apart.  Arterial sampling, first timepoint 30 s, which is also the
+    # reported Tmax.
+    series(_cmax_m, [0.5, 1.0, 3.0], [1.22, 2.49, 8.42], compound="cocaine",
+           route="iv", strain="Sprague-Dawley",
+           citation="Booze RM, Lehner AF, Wallace DR, Welch MA, Mactutus CF. "
+                    "Dose-response cocaine pharmacokinetics and metabolite "
+                    "profile following intravenous administration and "
+                    "arterial sampling in unanesthetized, freely moving male "
+                    "rats. Neurotoxicol Teratol 1997;19(1):7-15. "
+                    "DOI 10.1016/S0892-0362(96)00180-8",
+           source="Booze et al. 1997 (iv bolus over 15 s, arterial)",
+           note="370 +/- 14, 755 +/- 119 and 2553 +/- 898 ng/mL, converted at "
+                "303.35 g/mol. ARTERIAL plasma in unanaesthetised freely "
+                "moving rats, which is the higher of the two sides of the "
+                "circulation in the first minute, so a model that exceeds it "
+                "is exceeding the generous comparison. The same study's "
+                "terminal half-life is 12.0-13.3 min and its Vdss 2.8-3.3 "
+                "L/kg, both of which these rows should be read with: a "
+                "concentration at 30 s is a statement about the volume the "
+                "dose has reached by then, not about clearance"),
     series(_cmax, [0.5], [0.021], compound="haloperidol"),
     # dose-normalised: the study reports 28 ng/mL of serum per mg/kg ip over
     # 1-60 mg/kg, so 10 mg/kg is 280 ng/mL.  It replaces a consensus 1.45 uM.
@@ -164,6 +188,15 @@ _TMAX = flatten(
                     "DOI 10.1097/FBP.0000000000000409",
            source="Slezak et al. 2018",
            note="Tmax 15.0 min (SD 0.0) at the same dose as its Cmax row"),
+    series(_tmax, [1.0], [0.5], compound="cocaine", route="iv",
+           strain="Sprague-Dawley",
+           citation="Booze RM et al. Neurotoxicol Teratol 1997;19(1):7-15. "
+                    "DOI 10.1016/S0892-0362(96)00180-8",
+           source="Booze et al. 1997",
+           note="30 s, which is also the first sampling time, so it is an "
+                "upper bound on the true peak time as much as a measurement "
+                "of it -- after an intravenous bolus the peak is at the end "
+                "of the injection"),
     series(_tmax, [5.0], [20.0], compound="morphine",
            strain="Sprague-Dawley",
            citation="Hoekman JD, Ho RJY. Anesth Analg 2011;113(3):641-651. "

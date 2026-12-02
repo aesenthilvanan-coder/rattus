@@ -64,18 +64,37 @@ NODES: list[Node] = [
     Node("sst_int_pfc", 6.0, 0.015, 80.0, "sst_interneuron", "prefrontal_cortex"),
     Node("pv_int_motor", 12.0, 0.010, 120.0, "pv_interneuron_motor", "motor_cortex"),
     # ---- striatum --------------------------------------------------------
-    Node("D1_MSN", 1.2, 0.030, 30.0, "D1_MSN_dorsal", "dorsal_striatum"),
-    Node("D2_MSN", 1.2, 0.030, 30.0, "D2_MSN_dorsal", "dorsal_striatum"),
+    # Striatal resting rates from Yael et al. 2013 (Front Syst Neurosci
+    # 7:110), recorded in AWAKE FREELY MOVING rats, which is the state this
+    # model simulates.  They replace uncited constants that were 0.63x, 0.46x
+    # and 0.95x of the measured values, and the corresponding
+    # `electro.firing_rate_*` rows now hold them to it.  The accumbens pair
+    # keeps its own value: no row measures that region.
+    Node("D1_MSN", 1.9, 0.030, 30.0, "D1_MSN_dorsal", "dorsal_striatum"),
+    Node("D2_MSN", 1.9, 0.030, 30.0, "D2_MSN_dorsal", "dorsal_striatum"),
     Node("D1_MSN_acc", 1.0, 0.030, 30.0, "D1_MSN_accumbens", "nucleus_accumbens"),
     Node("D2_MSN_acc", 1.0, 0.030, 30.0, "D2_MSN_accumbens", "nucleus_accumbens"),
-    Node("chol_int", 4.0, 0.030, 25.0, "cholinergic_interneuron", "dorsal_striatum"),
-    Node("fsi", 8.0, 0.015, 60.0, "fs_interneuron", "dorsal_striatum"),
+    Node("chol_int", 4.2, 0.030, 25.0, "cholinergic_interneuron", "dorsal_striatum"),
+    Node("fsi", 17.5, 0.015, 60.0, "fs_interneuron", "dorsal_striatum"),
     Node("lts_int", 3.0, 0.025, 30.0, "lts_interneuron", "dorsal_striatum"),
     # ---- pallidum, subthalamus, output nuclei ---------------------------
     Node("GPe_proto", 50.0, 0.015, 200.0, "pallidal_prototypic", "globus_pallidus"),
     Node("GPe_arky", 20.0, 0.020, 120.0, "pallidal_arkypallidal", "globus_pallidus"),
-    Node("STN", 12.0, 0.015, 150.0, "stn_neuron", "subthalamic_nucleus"),
+    # 9.3 +/- 0.8 Hz over 55 cells in locally anaesthetised, unanaesthetised
+    # rats (Kreiss et al. 1997, J Neurosci 17:6807); chloral hydrate gives
+    # the same mean with a far larger spread (Hollerman & Grace 1992).
+    Node("STN", 9.3, 0.015, 150.0, "stn_neuron", "subthalamic_nucleus"),
     Node("SNr", 40.0, 0.015, 150.0, "snr_neuron", "substantia_nigra"),
+    # NOT corrected to the one measurement available, and the reason is the
+    # preparation.  Darbin et al. 2016 report 21.96 Hz in the rat
+    # entopeduncular nucleus, half of this value -- under URETHANE at 1.4
+    # g/kg, which depresses basal ganglia output firing.  This model
+    # simulates a resting awake animal, and the striatal rates above are
+    # awake measurements, so substituting an anaesthetised rate here would
+    # mix two states inside one circuit.  The disagreement is recorded as a
+    # row (`electro.firing_rate_epn`, note included) rather than resolved by
+    # guessing which way urethane moves it; an awake rodent entopeduncular
+    # rate is the measurement this constant needs.
     Node("GPi", 45.0, 0.015, 150.0, "gpi_neuron", "entopeduncular_nucleus"),
     Node("VP", 25.0, 0.018, 120.0, "ventral_pallidal", "ventral_pallidum"),
     # ---- thalamus --------------------------------------------------------

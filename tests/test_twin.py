@@ -2694,7 +2694,17 @@ def test_the_absorption_step_is_scored_against_a_measured_time_to_peak():
     assert rows, "the time-to-peak rows are gone"
     assert all(o.units == "min" for o in rows)
     assert all(o.citation for o in rows)
-    assert all(5.0 <= o.value <= 60.0 for o in rows), [o.value for o in rows]
+    # The plausible range depends on the route, and conflating them is how
+    # this assertion first went wrong: it was written when every row here was
+    # intraperitoneal and then an intravenous row was added.  After a bolus
+    # the peak is at the end of the injection -- seconds -- and the row exists
+    # to test DISTRIBUTION, not absorption.  After an injection into a depot
+    # it is minutes to tens of minutes, and that is the absorption test.
+    for o in rows:
+        if o.route == "iv":
+            assert 0.0 < o.value <= 2.0, (o.compound, o.value)
+        else:
+            assert 5.0 <= o.value <= 60.0, (o.compound, o.value)
 
     run = types.SimpleNamespace(exposure={"plasma_tmax_h": 0.25},
                                 disposition={})

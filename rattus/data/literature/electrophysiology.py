@@ -9,9 +9,15 @@ not support.
 
 Two kinds of row here, and the difference matters:
 
-**Resting rates**, entered against `vehicle`, test the circuit's fixed point.
-They are the cheapest check in the model -- no drug, no exposure chain, no
-pharmacology -- and the hardest to argue with.
+**Resting rates**, entered against `vehicle`.  These audit the model's INPUTS
+rather than its predictions, and that distinction has to be kept: every node's
+resting rate is a constant, and the engine solves for the bias that makes
+those constants an exact fixed point, so a resting row cannot be failed by the
+dynamics.  What it can do -- and did -- is catch a constant that disagrees
+with the literature.  Three of the first five were out by twofold or more,
+with no citation anywhere for the values they replaced.  Having been
+corrected, these rows now hold the constants in place: change one and the row
+fails, which is what a provenance test is for.
 
 **Fold changes under haloperidol**, which test the pathway. These carry a
 caveat that cannot be designed away: the awake-animal measurements were made
@@ -108,7 +114,15 @@ _RESTING = flatten(
            source="Darbin et al. 2016 (urethane 1.4 g/kg)",
            conditions=("urethane", "cell:epn"),
            note="21.96 Hz, range 15.21-28.23, in 14 control rats. This is "
-                "the rodent homologue of the primate internal pallidum"),
+                "the rodent homologue of the primate internal pallidum, and "
+                "it is the ONE row here the model was deliberately not "
+                "corrected to: it was recorded under urethane, which "
+                "depresses basal ganglia output firing, while the striatal "
+                "rows above are awake and the model simulates a resting awake "
+                "animal. Substituting an anaesthetised rate into an awake "
+                "circuit would mix two states, so the node keeps 45 Hz and "
+                "this row stands at 2.05x as an open disagreement. What it "
+                "needs is an awake rodent entopeduncular rate"),
 )
 
 #: What a D2 antagonist measurably does to those rates.

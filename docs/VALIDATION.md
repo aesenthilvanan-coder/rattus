@@ -2004,10 +2004,17 @@ cancelling a distribution error against an absorption one.
 
 So the cap stays at ninety seconds, the two `pk.tmax_plasma` rows stay a TEST
 rather than becoming training data for it, and the model's early peak is
-recorded as a distribution defect: **what to revisit is how fast drug leaves
-the central compartment in the first minutes, not the depot.** The Cmax
-improvements this session are real and came from elsewhere -- corrected
-unbound fractions and the refit -- not from this.
+recorded as a distribution defect: what to revisit is the first minutes, not
+the depot. The Cmax improvements this session are real and came from elsewhere
+-- corrected unbound fractions and the refit -- not from this.
+
+> **The direction of that last sentence was wrong, and an intravenous
+> measurement settled it.** This section concluded that drug leaves the
+> central compartment too FAST. See "The first minute, measured at last" at
+> the end of this document: at thirty seconds after an intravenous bolus the
+> model's plasma concentration is elevenfold too HIGH, so the drug is leaving
+> too SLOWLY. The conclusion that the early peak is a distribution problem
+> survives; the sign of it did not.
 
 One more thing the attempt established, because it was checked: at a 15-minute
 cap amphetamine's striatal dopamine peak moves from 22.7 to 30.3 min against a
@@ -2257,3 +2264,94 @@ a small one, which is the only claim being made here. The magnitudes also stay
 small: GPe falls 1.4 per cent where the drug's measured effect on the
 subthalamic nucleus is twenty, so the circuit's gains are weak even with every
 direction right, and that is the next thing this layer needs.
+
+
+## The first minute, measured at last
+
+Every exposure row in this corpus was extravascular or a steady-state ratio,
+so nothing tested the model's first minute -- and an early plasma peak has two
+possible causes that no extravascular row can separate. An intravenous bolus
+has no absorption at all, which is exactly what separates them, and Booze et
+al. 1997 sampled ARTERIAL plasma in unanaesthetised freely moving rats with
+its first timepoint at thirty seconds.
+
+| cocaine 1 mg/kg iv | |
+|---|---|
+| measured, arterial plasma at 30 s | **755 +/- 119 ng/mL** (2.49 uM) |
+| model | **8554 ng/mL** (28.2 uM) |
+| | **11x too high** |
+
+The dose is 3.3 umol/kg, so the measurement implies the drug has already
+reached about **1.3 L/kg** of apparent volume within thirty seconds -- forty
+times the plasma compartment, and 40 per cent of cocaine's measured Vss of 3.2
+L/kg. The model at the same instant has diluted into about 0.12 L/kg. It is
+not that its volume is wrong: its Vss is 1.8 L/kg against a measured 3.2. It
+is that **the dose has not got there yet.**
+
+That is the opposite of what this document concluded from the extravascular
+rows, and the correction is worth stating as plainly as the original claim:
+the early peak is a distribution problem, but the drug is leaving the central
+pool too SLOWLY, not too fast.
+
+Why the model cannot do better as built: an intravenous dose is deposited in
+the plasma compartment, 31 mL/kg, and leaves it only by perfusion-limited
+uptake, `Q_t (C_blood - C_t/Kp_t)`. The fast tissues fill with a time constant
+of `V_t Kp_t / Q_t`, about one to two minutes for liver at cocaine's
+partitioning, so at thirty seconds they are barely charged. A real animal
+dilutes faster than that because the first pass through the lungs and the
+richly perfused tissues takes drug out within a single circulation time, and
+because the mixing volume includes the whole blood volume (64 mL/kg) and the
+erythrocytes in it, not the plasma water alone.
+
+**What this does and does not license.** It does not license slowing
+absorption: the two defects point in opposite directions, and compensating one
+with the other is what this document has already caught twice. It names the
+mechanism to add -- a mixing compartment, or depositing an intravenous dose
+into blood rather than plasma, with the lung as the first tissue it meets --
+and it puts four rows in the corpus (`pk.cmax_plasma` at 0.5, 1.0 and 3.0
+mg/kg iv, and the 30 s `pk.tmax_plasma`) so that whoever adds it is scored on
+it. Those rows are also the first in this corpus that are dose-ranging on the
+same route in the same animals, which makes them a test of linearity as well
+as of magnitude.
+
+One caveat kept with them: arterial plasma in the first minute is the high
+side of the circulation, so the comparison above is the generous one, and the
+30 s timepoint is the study's first sample rather than a resolved peak.
+
+
+## Four of the circuit's resting rates had no source, and three were wrong
+
+The `electro.firing_rate_*` rows were added to score the circuit layer and
+immediately did something simpler: they audited it. Every node in the rate
+network carries a resting frequency as a constant, the engine solves for the
+bias that makes those constants an exact fixed point, and the code calls them
+"measured resting rates" -- with no citation anywhere for any of them.
+
+Against the first five measurements this corpus has ever held:
+
+| | constant | measured | |
+|---|---|---|---|
+| striatal projection neurons | 1.2 | 1.9 Hz awake (Yael et al. 2013) | 0.63x |
+| fast-spiking interneurons | 8.0 | 17.5 Hz awake | **0.46x** |
+| cholinergic (tonically active) | 4.0 | 4.2 Hz awake | 0.95x |
+| subthalamic nucleus | 12.0 | 9.3 Hz unanaesthetised (Kreiss et al. 1997) | 1.29x |
+| entopeduncular nucleus | 45.0 | 21.96 Hz **under urethane** (Darbin et al. 2016) | 2.05x |
+
+The first four are now the measured values, with their citations in the node
+table. A cited measurement in the state the model simulates -- a resting awake
+rat -- beats an uncited constant, and the rows hold them in place from now on.
+
+**The fifth was deliberately left wrong, and the reason is the preparation.**
+The entopeduncular rate was recorded under urethane at 1.4 g/kg, which
+depresses basal ganglia output firing, while the striatal rows above are awake.
+Substituting an anaesthetised rate into an otherwise awake circuit would mix
+two states inside one network to make one number agree. The node keeps 45 Hz,
+the row stands at 2.05x as an open disagreement, and what it needs is an awake
+rodent measurement.
+
+A note on what these rows can and cannot do, because it would be easy to
+overclaim them: a resting rate is an INPUT to this model, not a prediction, so
+such a row can never be failed by the dynamics -- only by the constant
+disagreeing with the literature, which is exactly what happened. The
+haloperidol fold-change rows in the same module are the ones that test the
+circuit's behaviour.
