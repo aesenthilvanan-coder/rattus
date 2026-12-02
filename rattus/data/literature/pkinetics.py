@@ -19,6 +19,7 @@ as a surprise.
 
 from __future__ import annotations
 
+from ...core.provenance import Evidence
 from ._mk import flatten, row, series
 
 _SRC = "consensus of rat pharmacokinetic literature"
@@ -26,6 +27,17 @@ _SRC = "consensus of rat pharmacokinetic literature"
 _cmax = row(endpoint="pk.cmax_plasma", units="uM", basis="absolute",
             route="ip", window_min=(0.0, 240.0), strain="Sprague-Dawley",
             n=4, source=_SRC)
+#: A Cmax row from a NAMED primary study, with the one field that makes an
+#: absolute concentration scoreable: whether it is the total or the unbound
+#: concentration.  The consensus rows above lack it and are refused by the
+#: scorecard for that reason -- and three of them turned out to be wrong by
+#: five- to tenfold as well, which is why these exist.
+_cmax_m = row(endpoint="pk.cmax_plasma", units="uM", basis="absolute",
+              route="ip", window_min=(0.0, 240.0), binding_basis="total",
+              evidence=Evidence.MEASURED, n=4)
+_tmax = row(endpoint="pk.tmax_plasma", units="min", basis="absolute",
+            route="ip", window_min=(0.0, 240.0), evidence=Evidence.MEASURED,
+            n=4)
 _thalf = row(endpoint="pk.half_life", units="h", basis="absolute",
              route="iv", window_min=(0.0, 480.0), strain="Sprague-Dawley",
              n=4, source=_SRC)
@@ -41,6 +53,9 @@ _fu = row(endpoint="pk.fu_plasma", units="fraction", basis="absolute",
 _cl = row(endpoint="pk.clearance", units="mL/min/kg", basis="absolute",
           route="iv", window_min=(0.0, 480.0), strain="Sprague-Dawley",
           n=4, source=_SRC)
+_vss = row(endpoint="pk.vss", units="L/kg", basis="absolute",
+           route="iv", window_min=(0.0, 480.0), evidence=Evidence.MEASURED,
+           n=4)
 _f = row(endpoint="pk.bioavailability_oral", units="fraction", basis="absolute",
          route="po", window_min=(0.0, 480.0), strain="Sprague-Dawley",
          n=4, source=_SRC)
@@ -49,21 +64,75 @@ _f = row(endpoint="pk.bioavailability_oral", units="fraction", basis="absolute",
 # representative dose is recorded rather than a zero that would read as a
 # vehicle group.
 _CMAX = flatten(
-    series(_cmax, [1.0], [0.085], compound="amphetamine"),
+    # MEASURED, from a named study, basis stated -- and it replaces a
+    # consensus entry of 0.085 uM, which was eleven times lower.  The model
+    # predicts 1.0 uM here, so the "elevenfold exposure over-prediction" that
+    # this corpus's own Cmax rows reported for amphetamine was the row.
+    series(_cmax_m, [1.0], [0.906], compound="amphetamine",
+           strain="Sprague-Dawley",
+           citation="Slezak JM, Mueller M, Ricaurte GA, Katz JL. "
+                    "Pharmacokinetic and pharmacodynamic analysis of "
+                    "d-amphetamine in an attention task in rodents. Behav "
+                    "Pharmacol 2018;29(6):551-556. "
+                    "DOI 10.1097/FBP.0000000000000409",
+           source="Slezak et al. 2018",
+           note="122.5 +/- 16.6 ng/mL, converted at 135.21 g/mol; Tmax 15 min"),
     series(_cmax, [10.0], [2.3], compound="cocaine"),
     series(_cmax, [0.5], [0.021], compound="haloperidol"),
-    series(_cmax, [10.0], [1.45], compound="clozapine"),
+    # dose-normalised: the study reports 28 ng/mL of serum per mg/kg ip over
+    # 1-60 mg/kg, so 10 mg/kg is 280 ng/mL.  It replaces a consensus 1.45 uM.
+    series(_cmax_m, [10.0], [0.857], compound="clozapine",
+           citation="Baldessarini RJ, Centorrino F, Flood JG, Volpicelli SA, "
+                    "Huston-Lyons D, Cohen BM. Tissue concentrations of "
+                    "clozapine and its metabolites in the rat. "
+                    "Neuropsychopharmacology 1993;9(2):117-124. "
+                    "DOI 10.1038/npp.1993.50",
+           source="Baldessarini et al. 1993 (serum)",
+           note="28 ng/mL serum per mg/kg ip, dose-normalised to 10 mg/kg and "
+                "converted at 326.82 g/mol; the paper states 87 nmol/L per "
+                "mg/kg directly. Peak within 30 min. SERUM, not plasma"),
     series(_cmax, [10.0], [1.1], compound="fluoxetine"),
     series(_cmax, [10.0], [48.0], compound="caffeine"),
     series(_cmax, [1.0], [0.052], compound="risperidone"),
     series(_cmax, [5.0], [0.23], compound="olanzapine"),
     series(_cmax, [50.0], [15.0], compound="sulpiride"),
-    series(_cmax, [5.0], [0.31], compound="morphine"),
+    series(_cmax_m, [5.0], [2.09], compound="morphine",
+           strain="Sprague-Dawley",
+           citation="Hoekman JD, Ho RJY. Enhanced analgesic responses after "
+                    "preferential delivery of morphine and fentanyl to the "
+                    "olfactory epithelium in rats. Anesth Analg "
+                    "2011;113(3):641-651. DOI 10.1213/ANE.0b013e3182239b8c",
+           source="Hoekman & Ho 2011",
+           note="597.6 ng/mL, converted at 285.34 g/mol; Tmax 20 min. "
+                "Replaces a consensus 0.31 uM, nearly sevenfold lower"),
     series(_cmax, [2.0], [0.37], compound="donepezil"),
     series(_cmax, [10.0], [1.6], compound="ketamine"),
     series(_cmax, [5.0], [0.85], compound="methylphenidate"),
     series(_cmax, [10.0], [1.9], compound="valproate"),
     series(_cmax, [1.0], [0.12], compound="diazepam"),
+)
+
+#: Time to peak plasma concentration after an intraperitoneal dose.
+#:
+#: This is the observable that tests the absorption step on its own, and it is
+#: here because `DEPOT_PERFUSION_LIMIT_PER_S["ip"]` -- a ninety-second
+#: absorption half-life -- binds for most compounds in this corpus, which
+#: makes an ip dose an intravenous bolus in all but name.  Nothing else in the
+#: corpus constrains it: a Cmax does so only in combination with volume and
+#: clearance, and a time to peak is independent of both.
+_TMAX = flatten(
+    series(_tmax, [1.0], [15.0], compound="amphetamine",
+           strain="Sprague-Dawley",
+           citation="Slezak JM et al. Behav Pharmacol 2018;29(6):551-556. "
+                    "DOI 10.1097/FBP.0000000000000409",
+           source="Slezak et al. 2018",
+           note="Tmax 15.0 min (SD 0.0) at the same dose as its Cmax row"),
+    series(_tmax, [5.0], [20.0], compound="morphine",
+           strain="Sprague-Dawley",
+           citation="Hoekman JD, Ho RJY. Anesth Analg 2011;113(3):641-651. "
+                    "DOI 10.1213/ANE.0b013e3182239b8c",
+           source="Hoekman & Ho 2011",
+           note="Tmax 20.0 min, one-compartment fit, same study as its Cmax"),
 )
 
 _THALF = flatten(
@@ -141,13 +210,85 @@ _FU = flatten(
     series(_fu, [5.0], [0.65], compound="morphine"),
     series(_fu, [2.0], [0.04], compound="donepezil"),
     series(_fu, [10.0], [0.45], compound="ketamine"),
-    series(_fu, [1.0], [0.14], compound="diazepam"),
+    series(_fu, [1.0], [0.196], compound="diazepam",
+           evidence=Evidence.MEASURED, strain="Sprague-Dawley",
+           citation="Friedman H, Abernethy DR, Greenblatt DJ, Shader RI. The "
+                    "pharmacokinetics of diazepam and desmethyldiazepam in "
+                    "rat brain and plasma. Psychopharmacology 1986;88(3):"
+                    "267-270. PMID 3083446",
+           source="Friedman et al. 1986",
+           note="free fraction 19.6%, measured in the same animals as a "
+                "brain:plasma ratio of 4.5 and a plasma half-life of 0.88 h. "
+                "The model derives 0.04, five times lower, and since tissue "
+                "partitioning is proportional to the unbound fraction that "
+                "error propagates straight into diazepam's volume"),
     series(_fu, [10.0], [0.02], compound="valproate"),
+)
+
+#: Steady-state distribution volume, from primary rat intravenous studies.
+#:
+#: These are the first rows in this corpus that constrain **how much drug is in
+#: the animal** rather than how it is distributed once there, and they exist
+#: because a previous session concluded from `pk.cmax_plasma` alone that
+#: whole-body volume was five- to tenfold too small for a lipophilic base, and
+#: recommended refitting the tissue-partitioning scale against those rows.  The
+#: implied volume it used -- dose divided by a measured peak -- is V/F at Tmax
+#: after an extravascular dose, which exceeds Vss by the first-pass loss times
+#: the elimination that happened during absorption, and for these compounds
+#: that is an order of magnitude.  Measured against a real Vss the model is
+#: within about 1.3x on both compounds that have one, so the recommended refit
+#: would have inflated every tissue partition to correct an error elsewhere.
+#:
+#: Each value is one published number with its citation, not a consensus: this
+#: is the quantity whose absence let the wrong conclusion stand, so a nominal
+#: entry here would be worse than none.
+_VSS = flatten(
+    series(_vss, [1.0], [9.6], compound="haloperidol",
+           strain="rat (strain not stated)", conditions=("blood_basis",),
+           citation="Cheng YF, Paalzow LK. Linear pharmacokinetics of "
+                    "haloperidol in the rat. Biopharm Drug Dispos "
+                    "1992;13(1):69-76. PMID 1554878",
+           source="Cheng & Paalzow 1992 (iv bolus 0.5/1.0/2.5 mg/kg)",
+           note="BLOOD basis: the same study reports Vc 5.5 and Vbeta 11.1 "
+                "L/kg, blood clearance 83 mL/min/kg and a terminal half-life "
+                "of 1.5 h. A plasma-basis volume is this divided by the "
+                "blood:plasma ratio, so comparing a plasma Vss against it "
+                "needs that factor (about 1.1-1.25 for a lipophilic base)"),
+    series(_vss, [1.0], [3.2], compound="cocaine",
+           strain="Sprague-Dawley",
+           citation="Booze RM, Lehner AF, Wallace DR, Welch MA, Mactutus CF. "
+                    "Dose-response cocaine pharmacokinetics and metabolite "
+                    "profile following intravenous administration and "
+                    "arterial sampling in unanesthetized, freely moving male "
+                    "rats. Neurotoxicol Teratol 1997;19(1):7-15. "
+                    "DOI 10.1016/S0892-0362(96)00180-8",
+           source="Booze et al. 1997 (iv bolus, arterial sampling)",
+           note="dose-independent over 0.5/1.0/3.0 mg/kg: Vdss 3.3/3.2/2.8 "
+                "L/kg, MRT 16.0/15.9/14.5 min"),
 )
 
 _CL = flatten(
     series(_cl, [1.0], [40.0], compound="amphetamine"),
-    series(_cl, [5.0], [95.0], compound="cocaine"),
+    # Booze et al. 1997, the same arterial-sampling study as the Vss row:
+    # total clearance 204/201/195 mL/min/kg at 0.5/1.0/3.0 mg/kg iv.  This
+    # replaced a consensus entry of 95: the measured value is FOUR TIMES
+    # hepatic blood flow in this model (45 mL/min/kg), which no hepatic
+    # clearance term can reach -- cocaine is hydrolysed by plasma and tissue
+    # esterases, and the model has no extrahepatic route at all.  Entering the
+    # real number is what makes that structural gap visible instead of
+    # letting a halved consensus value hide it.
+    series(_cl, [1.0], [201.0], compound="cocaine",
+           strain="Sprague-Dawley", evidence=Evidence.MEASURED,
+           citation="Booze RM et al. Neurotoxicol Teratol 1997;19(1):7-15. "
+                    "DOI 10.1016/S0892-0362(96)00180-8",
+           source="Booze et al. 1997 (iv bolus, arterial sampling)",
+           note="204/201/195 mL/min/kg at 0.5/1.0/3.0 mg/kg -- dose "
+                "independent, so the three doses are ONE observation and are "
+                "entered as one. Three near-identical rows would have given "
+                "cocaine three times the weight in the clearance fit while "
+                "adding no information, and leave-one-out there is per row, "
+                "so two copies of a held-out row would still have been in the "
+                "training set"),
     series(_cl, [0.5], [60.0], compound="haloperidol"),
     series(_cl, [10.0], [55.0], compound="clozapine"),
     series(_cl, [10.0], [20.0], compound="fluoxetine"),
@@ -169,4 +310,5 @@ _F_ORAL = flatten(
     series(_f, [2.0], [0.90], compound="donepezil"),
 )
 
-OBSERVATIONS = flatten(_CMAX, _THALF, _KPUU, _KP_TOTAL, _FU, _CL, _F_ORAL)
+OBSERVATIONS = flatten(_CMAX, _TMAX, _THALF, _KPUU, _KP_TOTAL, _FU, _CL,
+                       _VSS, _F_ORAL)

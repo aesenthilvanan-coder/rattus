@@ -9,10 +9,13 @@ separately, so the error can be attributed rather than guessed at:
     dose -> plasma concentration -> unbound plasma -> unbound brain
             (volume, clearance)    (fu)              (Kp,uu)
 
-Four of those links have measured rows in the corpus. The fifth -- distribution
-volume -- has none, which is why `pk.cmax_plasma` carries the weight here: it
-is the only observation that constrains how much drug is in the animal rather
-than how it is distributed once there.
+All five links now have measured rows. Distribution volume used to have none,
+and `pk.cmax_plasma` was made to carry that weight here -- which is how this
+script came to report an elevenfold volume error that the first measured
+`pk.vss` rows then refuted. Two rules came out of that and are enforced below:
+dose over a measured peak is V/F at Tmax and is NOT a volume, and a row the
+scorecard refuses (these Cmax rows are refused for unstated binding basis) may
+be shown but must never be presented as a model error.
 
 Only `cmax` needs a simulation; the rest is the disposition model's own
 arithmetic. Pass `--no-sim` to skip it.
@@ -60,15 +63,22 @@ def disposition_for(name: str):
     return cmp_, disp
 
 
-def whole_body_volume_l_per_kg(cmp_, disp, bw_kg: float = 0.3) -> float:
+def whole_body_volume_l_per_kg(cmp_, disp) -> float:
     """Sum of V_tissue * Kp over the perfused compartments, per kg.
 
-    This is what sets plasma concentration for a given dose, and nothing in
-    the corpus measures it -- which is the point.
+    The body weight comes from the engine that built the volumes, not from a
+    default of this script's own.  It used to divide by 0.3 kg while the
+    engine had laid the compartments out for 0.25, so every volume here came
+    out 1.2x low -- and the quantity being checked is a ratio against a
+    published volume, so a twenty per cent bias is not noise in it.  The same
+    class of mistake, in the other direction, is what `twin._whole_body_vss`
+    avoids by working in volume FRACTIONS, which need no body weight at all;
+    the two now agree.
     """
     pk = PharmacokineticsEngine(cmp_, disp, [Dose.mg_per_kg(1.0, cmp_.mw)])
     total = sum(pk.V[t] * disp.kp.get(t, 1.0) for t in pk.V if t in disp.kp)
-    return total / 1000.0 / bw_kg
+    total += pk.V["plasma"]
+    return total / 1000.0 / pk.bw
 
 
 def main() -> int:
@@ -122,12 +132,33 @@ def main() -> int:
 
     print()
     print("=" * 72)
-    print("THE LINK NOTHING CONSTRAINS: whole-body distribution volume")
+    print("WHOLE-BODY DISTRIBUTION VOLUME, against measured rows")
     print("=" * 72)
-    print("No Vss row exists in the corpus, so this is shown against the")
-    print("volume implied by dividing dose by the measured Cmax.  That implied")
-    print("value is not a true Vss -- after an extravascular dose it is V/F at")
-    print("Tmax -- so treat it as an order of magnitude, not a measurement.\n")
+    print("This link had no measurement until pk.vss, and in the meantime it")
+    print("was checked against dose over a measured peak -- which is V/F at")
+    print("Tmax, not a volume, and exceeds Vss by the first-pass loss times")
+    print("the elimination during absorption. Reading that as a volume is how")
+    print("a tenfold distribution defect came to be reported for a model")
+    print("that is within 1.1x of the published rat haloperidol volume.\n")
+    print("  Measured rows first: pk.vss, from primary intravenous studies.")
+    print(f"  {'compound':15s} {'model':>9} {'measured':>9} {'ratio':>7}")
+    vss = measured("pk.vss")
+    for name in sorted(vss):
+        if name not in STRUCTURES:
+            continue
+        _dose, value = vss[name]
+        cmp_, disp = disposition_for(name)
+        pred = whole_body_volume_l_per_kg(cmp_, disp)
+        obs = next(r for r in CORPUS
+                   if r.endpoint == "pk.vss" and r.compound == name)
+        if "blood_basis" in obs.conditions:
+            pred /= disp.blood_plasma_ratio
+        print(f"  {name:15s} {pred:9.2f} {value:9.2f} {pred / value:6.2f}x"
+              + ("  (blood basis)" if "blood_basis" in obs.conditions else ""))
+    print()
+    print("  And the quantity that is NOT a volume, for contrast: dose over")
+    print("  the measured peak. It exceeds Vss by the first-pass loss times")
+    print("  the elimination during absorption -- an order of magnitude here.")
     cmax = measured("pk.cmax_plasma")
     print(f"  {'compound':15s} {'model V':>9} {'implied':>9}  (L/kg)")
     for name in sorted(cmax):
@@ -147,8 +178,15 @@ def main() -> int:
 
     print()
     print("=" * 72)
-    print("PLASMA Cmax: the only observation that constrains the above")
+    print("PLASMA Cmax -- SHOWN, NOT SCORED")
     print("=" * 72)
+    print("Every row below is refused by the scorecard: an absolute plasma")
+    print("concentration whose basis (total or unbound) the source does not")
+    print("state cannot be compared with a simulated one, because the two")
+    print("differ by the free fraction. Some of these rows are also simply")
+    print("wrong -- amphetamine's is tenfold below a published measurement at")
+    print("a third of the dose. Treat a large ratio here as a question about")
+    print("the row, not as a model error; pk.vss above is the real check.")
     from rattus.organism import (                                  # noqa: PLC0415
         CompoundSpec, DoseSpec, ExperimentConfig, VirtualRat,
     )
@@ -178,10 +216,15 @@ def main() -> int:
         print(f"  {r.compound:15s} {r.dose_mg_kg:6.2f} {route:>5} {pred:9.4f} "
               f"{r.value:9.4f} {pred / r.value:7.2f}x")
     summarise("  plasma Cmax      ", ratios)
-    print("\nA large ratio here with a correct Kp,uu above means the model is")
-    print("wrong about how much drug is in the animal, not about how much of")
-    print("it reaches the brain.  Those are different defects with different")
-    print("fixes, and only this comparison separates them.")
+    print("\nRead who is right, not the average. Every row with a primary")
+    print("citation agrees: amphetamine 1.10x and morphine 1.97x, both of")
+    print("which replaced consensus entries that were five- to elevenfold")
+    print("low, plus caffeine 0.76x and sulpiride 0.86x. The large ratios")
+    print("are all consensus rows, and clozapine -- cited, but serum and")
+    print("dose-normalised -- is the one measured outlier left. Slowing the")
+    print("ip absorption cap was swept as the shared explanation and makes")
+    print("the fit worse: the geometric mean falls, the spread does not, and")
+    print("caffeine goes to 0.16x. See docs/VALIDATION.md.")
     return 0
 
 

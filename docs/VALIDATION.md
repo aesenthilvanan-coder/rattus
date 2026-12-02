@@ -1362,6 +1362,13 @@ above shows it changes the occupancy arithmetic by under a tenth either way.
 
 ## The exposure bias is tissue distribution, and it is the largest defect found
 
+> **SUPERSEDED.** The conclusion in this section was refuted on 2026-12-01 by
+> the first measured rat `Vss` rows, which put the model within 1.08x on
+> haloperidol and 0.57x on cocaine. Read it with the section "the
+> tissue-distribution root cause is REFUTED by its first real measurement" at
+> the end of this document, and do not act on its recommendation to fit
+> `kp_scale` against `pk.cmax_plasma`.
+
 Chasing the unexplained part of the exposure term above reached a single root
 cause. Each step is measured against the corpus's own rows.
 
@@ -1543,3 +1550,192 @@ A check to run when the whole-corpus pass lands: if `pk.cmax_plasma` is scored
 as a magnitude endpoint, its fold error should come out near the 11.6x measured
 here. If it comes out small, the scorecard is not reading what this comparison
 read, and that discrepancy matters more than either number.
+
+## 2026-12-01, later: the tissue-distribution root cause is REFUTED by its first real measurement
+
+Everything in the two sections above rests on one substitution: with no `Vss`
+row in the corpus, dose divided by a measured peak concentration was used as
+the distribution volume. The text said plainly that this quantity "is not a
+true Vss -- after an extravascular dose it is V/F at Tmax -- so treat it as an
+order of magnitude", and then treated it as a measurement anyway, concluding
+that whole-body volume was five- to tenfold too small for a lipophilic base
+and that refitting `kp_scale` jointly against the Cmax rows was the single
+highest-value change available.
+
+**The corpus now has measured rat steady-state volumes, and the model is right
+on both of them.** Two primary intravenous studies, entered as `pk.vss` with
+their citations:
+
+| compound | measured Vss | model | ratio | source |
+|---|---|---|---|---|
+| haloperidol | 9.6 L/kg (blood basis) | 10.36 | **1.08x** | Cheng & Paalzow 1992, Biopharm Drug Dispos 13:69-76, PMID 1554878 |
+| cocaine | 3.2 L/kg (2.8-3.3 over 0.5-3.0 mg/kg) | 1.82 | **0.57x** | Booze et al. 1997, Neurotoxicol Teratol 19:7-15 |
+
+Haloperidol is the compound the section above called "ten- to twentyfold low"
+and whose `Kp(muscle)` was offered as the signature of a base that "is not
+distributing into tissue at all". Its volume is right to eight per cent. A
+`kp_scale` of 5 -- the value the joint fit against the Cmax rows wanted, and
+the change this document recommended -- would have multiplied every tissue
+partition in the model by five to correct an error that is not there, and
+would have put haloperidol's volume at 50 L/kg against a measured 9.6.
+
+**The recommendation is withdrawn.** Do not fit `kp_scale` to
+`pk.cmax_plasma`. The `pk.vss` rows are the right target for that coefficient,
+and with two of them there is nothing to fit: the prior is already inside the
+measurement.
+
+### Three things made the wrong conclusion look well evidenced
+
+**The "literature rat Vss" column was not sourced.** It gave olanzapine
+~10-15 L/kg and clozapine ~10-20. Olanzapine's *human* volume of distribution
+is about 1000 L, which is 14 L/kg for a 70 kg person; the column is human
+pharmacology read as rat. The two numbers in it that were right -- caffeine
+and sulpiride -- are the two compounds whose volume is near body water in
+every species, where the species distinction does not bite.
+
+**The audit scored rows the twin itself refuses.** `twin.UNSTATED_BINDING_BASIS`
+already rejects every one of these fifteen rows, and its own text says they
+"sit about sevenfold below what their own doses and physiology-derived volumes
+imply", read as total. `scripts/distribution_audit.py` compares a simulated
+Cmax against them directly, bypassing the reader, so it re-derived the
+model's own documented refusal and reported it as a newly found model defect.
+**An audit must not score a row the scorecard refuses.** If it does, the
+refusal comes back as a defect, with a fold error attached and no sign of
+where it came from.
+
+**The rows are not merely basis-unstated; some are wrong.** The binding-basis
+reading cannot rescue them. Amphetamine at 1 mg/kg ip is entered as 0.085 uM,
+which is 11.6 ng/mL, while a published rat study reports peak plasma
+concentrations of 35-100 ng/mL at 0.1-0.3 mg/kg -- three to ten times less
+drug producing three to ten times more concentration. Amphetamine's unbound
+fraction is 0.80, so total and unbound differ by a quarter and the "read it as
+unbound" explanation buys nothing here. The caffeine row, by contrast, checks
+out: 48 uM entered against 8.343 ug/mL (43 uM) measured after 10 mg/kg ip.
+
+### Where the exposure error actually is
+
+**Clearance, and for one compound structurally.** Booze et al. measured total
+cocaine clearance at 195-204 mL/min/kg with arterial sampling. Hepatic blood
+flow in this model is 45 mL/min/kg, so the measured value is four times the
+largest clearance any hepatic term can produce -- cocaine is hydrolysed by
+plasma and tissue esterases, and the model has no extrahepatic elimination
+route at all. The corpus previously carried a consensus 95 mL/min/kg for
+cocaine, which is half the measured value and, being merely twice hepatic
+blood flow, looked like an ordinary under-prediction rather than a missing
+mechanism. The measured rows are now in, with their citation, so the gap is
+visible.
+
+Entering it also taught something about how to enter it. The study reports
+three doses -- 204, 201 and 195 mL/min/kg at 0.5, 1.0 and 3.0 mg/kg -- and
+dose-independence is its finding, so those are one observation, not three.
+Entered as three rows they tripled cocaine's weight in the clearance fit while
+adding no information, and because leave-one-out there is per row rather than
+per compound, holding one out still left two copies of it in the training set.
+The censored-fit test caught it immediately: the held-out bias of the clearance
+fit went to -0.205 log10, past the 0.2 bar that test holds. As one row, the
+bias is back inside the bar and the fit's held-out error improves slightly on
+what shipped (clint LOO 1.025 -> **0.986** log10), with cocaine now entering as
+a flow-limited lower bound alongside clozapine, haloperidol, ketamine and
+morphine. **A dose-response series is several observations; the same number at
+three doses is one.**
+
+**But clearance alone does not explain the Cmax ratios.** Re-running each row
+with the intrinsic clearance its own measured clearance implies (the same
+well-stirred inversion `calibrate.fit_clint` uses) moves clozapine 24.7x ->
+11.3x and cocaine 14.4x -> 8.3x, and moves haloperidol not at all
+(25.2x -> 25.1x). Roughly a factor of two of the eleven, not the eleven.
+
+**The intraperitoneal absorption cap binds for nearly every compound, and
+turns an ip dose into an iv bolus.** `DEPOT_PERFUSION_LIMIT_PER_S["ip"]` is a
+ninety-second half-life, and the permeability-scaled rate reaches it for seven
+of ten compounds checked: cocaine, haloperidol, clozapine, diazepam, caffeine,
+methylphenidate and ketamine all absorb with a 1.5 min half-life, against
+published rat ip times-to-peak of fifteen to thirty minutes. The consequence
+is not a small timing error. A dose delivered in minutes peaks while the drug
+is still in plasma and the rapidly perfused organs, before muscle and fat have
+taken their share, so the peak reflects the central volume rather than the
+steady-state one -- haloperidol's simulated Cmax is five times its own
+`dose/Vss`. That raises the peak for exactly the compounds with large tissue
+partitioning and leaves a compound distributed in body water alone, which is
+the pattern the Cmax comparison shows (caffeine 0.76x and sulpiride 0.86x
+right, every lipophilic base 9-74x high).
+
+That makes `tmax` the observable to get into the corpus next: it is measured,
+it is independent of every endpoint the model is scored on, and it constrains
+the absorption cap directly. Fitting the cap to Cmax instead would be fitting
+one unmeasured constant to rows this document has just shown cannot be
+trusted.
+
+### The Cmax rows were the defect: three replaced, and the model was right
+
+Primary rat intraperitoneal studies were found for three of the fifteen rows,
+at the doses the rows state. Each replaces a "consensus of rat pharmacokinetic
+literature" entry, each states its binding basis -- which makes it scoreable
+for the first time -- and each carries its citation:
+
+| row | was | now measured | source |
+|---|---|---|---|
+| amphetamine 1 mg/kg ip | 0.085 uM | **0.906 uM** (122.5 ng/mL, Tmax 15 min) | Slezak et al. 2018, Behav Pharmacol 29:551 |
+| morphine 5 mg/kg ip | 0.31 uM | **2.09 uM** (597.6 ng/mL, Tmax 20 min) | Hoekman & Ho 2011, Anesth Analg 113:641 |
+| clozapine 10 mg/kg ip | 1.45 uM | **0.857 uM** (28 ng/mL serum per mg/kg) | Baldessarini et al. 1993, Neuropsychopharmacology 9:117 |
+
+Two were five- to elevenfold too low and one was too high. Against the
+corrected rows, at the shipped parameters:
+
+| compound | predicted / measured | row |
+|---|---|---|
+| amphetamine | **1.10x** | measured, cited |
+| morphine | **1.97x** | measured, cited |
+| caffeine | **0.76x** | consensus |
+| sulpiride | **0.86x** | consensus |
+| clozapine | 41.8x | measured, cited, serum and dose-normalised |
+
+Four of the five rows now within twofold, against 13 per cent of fifteen
+before. The amphetamine row is the sharpest case: the model predicts 1.0 uM,
+the corpus said 0.085, the literature says 0.906. **The elevenfold exposure
+over-prediction was an elevenfold error in the row.**
+
+Over all fifteen rows the geometric mean falls from 11.56x to **9.01x** and
+the fraction within twofold doubles from 13 to **27 per cent**, with the
+remaining mass of the error sitting entirely on uncited rows. That is the
+shape of a data problem, not a mechanism problem: correcting three rows out of
+fifteen moved the summary statistic by a quarter without one line of model
+code changing.
+
+The audit script also had a body-weight error of its own, found while
+checking its volumes against the twin reader's: it divided an engine's
+compartment volumes, laid out for a 0.25 kg rat, by 0.3 kg, so every volume it
+printed was 1.2x low. The reader works in volume fractions and needs no body
+weight, which is why the two disagreed and why the reader was right. Both now
+give haloperidol 1.08x and cocaine 0.57x.
+
+Clozapine is now the outlier and is a real question rather than a rounding
+one: its row is serum, dose-normalised from a 1-60 mg/kg range, and its own
+implied volume is 36 L/kg, so either the normalisation does not hold at 10
+mg/kg or the model's clozapine volume (2.2 L/kg) is far too small. That is one
+compound with a named defect, which is a different situation from fifteen rows
+disagreeing by an order of magnitude.
+
+### Slowing intraperitoneal absorption was tried and makes the fit worse
+
+The absorption cap is the one knob that would raise every lipophilic base's
+peak while sparing a compound distributed in body water, so it was swept
+directly: the ip perfusion limit was set to absorption half-lives of 1.5 (as
+shipped), 5, 10, 20 and 30 minutes, and all fifteen rows re-simulated at each.
+
+| absorption t1/2 | geometric mean | spread (log10) | within 2x |
+|---|---|---|---|
+| **1.5 min (shipped)** | 11.57x | 0.535 | **13%** |
+| 5 min | 8.00x | 0.538 | 7% |
+| 10 min | 6.04x | 0.520 | 7% |
+| 20 min | 4.20x | 0.500 | 7% |
+| 30 min | 3.32x | 0.490 | 7% |
+
+The geometric mean falls, the **spread does not move**, and the fraction
+within twofold gets worse -- because caffeine goes 0.76x -> 0.16x and
+sulpiride stays at 0.86x throughout. A knob that moves the whole distribution
+without narrowing it is not the defect; it would buy a better average by
+breaking the two compounds that were right. The cap stays at ninety seconds,
+and the two measured `pk.tmax_plasma` rows (amphetamine 15 min, morphine 20
+min) are now in the corpus so that the absorption step is scored against a
+time instead of inferred from a concentration.

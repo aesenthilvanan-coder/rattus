@@ -131,6 +131,37 @@ missing rather than a coefficient that is wrong.
   simulations. Switching the reader to unbound instead would score better and
   would be fitting the meaning of the data to the model; the basis has to come
   from a source, which is what `rattus ingest` is for.
+
+  **2026-12-01: three of those rows have now been replaced by primary
+  measurements, and the rows were the defect.** Amphetamine at 1 mg/kg ip was
+  entered as 0.085 uM against a published 0.906 uM (Slezak et al. 2018),
+  morphine at 5 mg/kg as 0.31 against 2.09 (Hoekman & Ho 2011), and clozapine
+  at 10 mg/kg as 1.45 against 0.857 (Baldessarini et al. 1993). The first two
+  were five- to elevenfold low. So the sevenfold offset above is not one
+  coherent binding-basis mismatch across fifteen compounds -- part of it is
+  rows that are simply wrong, and the "read them as unbound" reading would
+  have fitted the model to that error as surely as the total reading did.
+  Every replacement states its binding basis and is scoreable. The remaining
+  twelve consensus rows are still refused, and each one that gets a primary
+  source should be expected to move by a similar factor.
+- **Volume of distribution is no longer unconstrained, and the model is right
+  on both compounds that constrain it.** `pk.vss` now holds two measured rat
+  steady-state volumes -- haloperidol 9.6 L/kg (Cheng & Paalzow 1992) and
+  cocaine 3.2 L/kg (Booze et al. 1997) -- against which the model gives 1.08x
+  and 0.57x. The earlier conclusion that whole-body volume was five- to
+  tenfold too small came from using dose over a measured peak as the volume,
+  which is V/F at Tmax, and from an unsourced "literature rat Vss" column that
+  contained human values. Two rows is not a calibration set: they are enough
+  to refute a tenfold claim and not enough to fit a coefficient to.
+- **Clearance is the exposure leg still missing a mechanism, and for an ester
+  it is structural.** Cocaine's measured total clearance is 195-204 mL/min/kg
+  (Booze et al. 1997, arterial sampling), four times this model's hepatic
+  blood flow of 45 mL/min/kg, so no hepatic term can reach it: cocaine is
+  hydrolysed by plasma and tissue esterases and the model has no extrahepatic
+  elimination route at all. Methylphenidate is the other ester in the corpus.
+  Until that route exists, every ester's exposure is over-predicted by however
+  much of its clearance is non-hepatic, and no fit to `pk.clearance` can
+  absorb it without pushing the hepatic term past blood flow.
 - **A releaser's regional pattern now comes from the right place, and its
   magnitude is right in the sparse terminal fields and twice too low in the
   dense ones.** Three things were wrong at once and they were compensating.

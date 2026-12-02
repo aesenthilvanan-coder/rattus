@@ -32,6 +32,7 @@ are never pooled into one headline figure.
 
 from __future__ import annotations
 
+import gzip
 import json
 import math
 import time
@@ -627,6 +628,15 @@ def read_pk(t, v, obs):
                 raise OutOfScope("no free fraction to convert Cmax to unbound")
             return cmax * float(fu)
         return cmax
+    if m == "tmax_plasma":
+        # The time of the simulated plasma peak, in minutes.  It tests the
+        # absorption step alone: a Cmax constrains absorption only together
+        # with volume and clearance, while a time to peak is independent of
+        # both, which is why these rows were added.
+        t_h = t.exposure.get("plasma_tmax_h")
+        if t_h is None:
+            raise OutOfScope("no plasma peak time in the run")
+        return float(t_h) * 60.0
     if m == "half_life":
         return _terminal_half_life(t)
     if m == "kp_uu_brain":
@@ -638,6 +648,8 @@ def read_pk(t, v, obs):
         if not b or not p:
             raise OutOfScope("no terminal brain and plasma concentration")
         return b / p
+    if m == "vss":
+        return _whole_body_vss(t, obs)
     if m == "fu_plasma":
         d = t.disposition or {}
         return _need(d.get("fu_plasma"), "unbound fraction")
@@ -651,6 +663,41 @@ def read_pk(t, v, obs):
             "dose given intravenously, which the single-run scorecard does not "
             "perform")
     raise OutOfScope(f"no reader for pk.{m}")
+
+
+def _whole_body_vss(t, obs) -> float:
+    """Steady-state distribution volume implied by the tissue partitions.
+
+    The sum of each perfused tissue's volume times its partition coefficient,
+    plus plasma.  It needs no simulation -- it is a property of the
+    disposition parameters -- which is also why it is worth scoring: it is the
+    one quantity that says how much drug is in the animal, and before these
+    rows existed nothing in the corpus constrained it.
+
+    A published volume may be reported on a BLOOD basis rather than a plasma
+    one, and the two differ by the blood:plasma ratio, which for a lipophilic
+    base is 1.1 to 1.25.  That is small against the error being chased but it
+    is not nothing, and converting the model instead of the measurement keeps
+    the published number in the corpus as it was published.
+    """
+    from .engines.pharmacokinetics import PERFUSED, V_FRACTION   # noqa: PLC0415
+
+    d = t.disposition or {}
+    kp = d.get("Kp_tissue") or {}
+    if not kp:
+        raise OutOfScope("no tissue partition coefficients in the run")
+    missing = [x for x in PERFUSED if x not in kp]
+    if missing:
+        raise OutOfScope(f"no partition coefficient for {', '.join(missing)}")
+    # the brain compartment is split into tissue and vascular space in the
+    # simulation, exactly as PharmacokineticsEngine splits it
+    vol = {x: V_FRACTION[x] for x in PERFUSED}
+    vol["brain"] *= 0.97
+    vss = V_FRACTION["plasma"] + sum(vol[x] * kp[x] for x in PERFUSED)
+    if "blood_basis" in obs.conditions:
+        bp = _need(d.get("blood_plasma_ratio"), "blood:plasma ratio")
+        vss /= bp
+    return vss
 
 
 _BODY_KG = 0.3
@@ -1087,18 +1134,36 @@ _CACHE_CHECKPOINT_EVERY = 20
 
 
 def _write_cache(path: Path, fingerprint: str, runs: dict[str, Any]) -> None:
-    """Write the run cache, atomically.
+    """Write the run cache, atomically and compressed.
 
     Via a temporary file in the same directory and a rename, because the
     checkpoint now happens while a pass is still running: a process killed
     half way through a plain write leaves a truncated JSON file, and the next
     pass would fail to parse it and throw away every run it holds.
+
+    The payload is gzipped, and that is about the free disk space rather than
+    about tidiness.  Rename-based atomicity means both copies exist at once,
+    so an uncompressed 122 MB cache needed 122 MB free to check in -- at the
+    very moment a long pass has filled the disk with its own output.  These
+    runs are numeric JSON and compress about eightfold, which takes the
+    requirement down with it.  Compression is detected on read from the gzip
+    magic number, not from the file name, so an existing plain-text cache is
+    still reused and the path on the command line does not change.
     """
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name + ".partial")
-    tmp.write_text(json.dumps({"fingerprint": fingerprint, "runs": runs},
-                              indent=0))
+    tmp.write_bytes(gzip.compress(
+        json.dumps({"fingerprint": fingerprint, "runs": runs},
+                   indent=0).encode(), compresslevel=6))
     tmp.replace(path)
+
+
+def _read_cache(path: Path) -> dict[str, Any]:
+    """Read a run cache written either compressed or as plain text."""
+    raw = path.read_bytes()
+    if raw[:2] == b"\x1f\x8b":
+        raw = gzip.decompress(raw)
+    return json.loads(raw.decode())
 
 
 def plan(corpus: Corpus, *, domains: Sequence[str] | None = None,
@@ -1740,11 +1805,18 @@ def run_scorecard(
     runs: dict[str, dict[str, Any]] = {}
     fingerprint = _fingerprint()
     if cache_path and cache_path.exists():
-        blob = json.loads(cache_path.read_text())
+        # An unreadable cache is a lost optimisation, not a reason to refuse
+        # to run: it can be a write that a kill interrupted before the rename,
+        # or a file from an older format.  Say so and start from nothing.
+        try:
+            blob = _read_cache(cache_path)
+        except (OSError, ValueError) as exc:
+            say(f"cache at {cache_path} could not be read ({exc}); ignoring it")
+            blob = {}
         if blob.get("fingerprint") == fingerprint:
             runs = blob.get("runs", {})
             say(f"reusing {len(runs)} cached simulations")
-        else:
+        elif blob:
             say("cache fingerprint does not match the current model; ignoring it")
 
     todo = [r for r in requests if r.key() not in runs]
@@ -1776,7 +1848,19 @@ def run_scorecard(
                 runs[key] = value
             if cache_path and done - checkpointed >= _CACHE_CHECKPOINT_EVERY:
                 checkpointed = done
-                _write_cache(cache_path, fingerprint, runs)
+                # A checkpoint is an optimisation, and its failure must not
+                # abort the pass it exists to protect.  This is what cost a
+                # whole-corpus pass at simulation 420 of 442: the disk filled,
+                # the write raised OSError, and two and a half hours of
+                # finished simulations died inside the call that was meant to
+                # be saving them.  Report it and carry on -- the previous
+                # checkpoint is still on disk and still valid, and the next
+                # one may well succeed.
+                try:
+                    _write_cache(cache_path, fingerprint, runs)
+                except OSError as exc:
+                    say(f"  checkpoint failed ({exc}); continuing with "
+                        f"{len(runs)} runs held in memory")
 
         # The untreated animal first, once per resolution-and-duration.  It is
         # the same computation for every compound in that configuration, and
@@ -1815,7 +1899,11 @@ def run_scorecard(
         runs.update(got)
         failures.update(bad)
         if cache_path:
-            _write_cache(cache_path, fingerprint, runs)
+            try:
+                _write_cache(cache_path, fingerprint, runs)
+            except OSError as exc:
+                say(f"could not write the run cache ({exc}); this pass will "
+                    "still be scored, but the next one starts from nothing")
     wall = time.perf_counter() - t0
 
     # -- apply the readers -------------------------------------------------

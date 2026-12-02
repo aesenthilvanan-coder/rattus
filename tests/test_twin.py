@@ -2517,15 +2517,71 @@ def test_the_run_cache_is_written_atomically_and_checkpointed(tmp_path):
     """
     path = tmp_path / "nested" / "cache.json"
     twin._write_cache(path, "fp1", {"a": {"x": 1}})
-    import json
-    blob = json.loads(path.read_text())
+    blob = twin._read_cache(path)
     assert blob["fingerprint"] == "fp1" and blob["runs"] == {"a": {"x": 1}}
     assert not list(path.parent.glob("*.partial"))
 
     twin._write_cache(path, "fp1", {"a": {"x": 1}, "b": {"x": 2}})
-    assert len(json.loads(path.read_text())["runs"]) == 2
+    assert len(twin._read_cache(path)["runs"]) == 2
     assert not list(path.parent.glob("*.partial"))
     assert twin._CACHE_CHECKPOINT_EVERY >= 1
+
+
+def test_the_cache_is_compressed_but_a_plain_text_one_is_still_read(tmp_path):
+    """Rename-based atomicity means both copies exist at once, so the cache
+    needs its own size free on disk to check in -- which is exactly what a
+    long pass has just spent.  Compressing the payload takes that requirement
+    down with it, and the format is detected on read rather than from the file
+    name, so a cache written by an earlier version is still reused instead of
+    being thrown away.
+    """
+    import json
+
+    path = tmp_path / "cache.json"
+    runs = {f"run{i}": {"exposure": {"plasma_cmax_uM": 0.123456}}
+            for i in range(200)}
+    twin._write_cache(path, "fp1", runs)
+    assert path.read_bytes()[:2] == b"\x1f\x8b", "the cache is not compressed"
+    plain = len(json.dumps({"fingerprint": "fp1", "runs": runs}, indent=0))
+    assert path.stat().st_size < plain / 2
+    assert twin._read_cache(path)["runs"] == runs
+
+    legacy = tmp_path / "legacy.json"
+    legacy.write_text(json.dumps({"fingerprint": "fp1", "runs": runs}, indent=0))
+    assert twin._read_cache(legacy)["runs"] == runs
+
+
+def test_a_failed_checkpoint_does_not_destroy_the_pass_it_protects(tmp_path,
+                                                                   monkeypatch):
+    """The defect that cost a whole-corpus pass at simulation 420 of 442.
+
+    `note()` wrote the cache every twentieth run with no exception handling,
+    so when the disk filled, the OSError from the write propagated out of the
+    worker callback and aborted the pass -- inside the call whose entire
+    purpose was to save it.  A checkpoint failure must be reported and
+    survived: the previous checkpoint is still on disk and still valid.
+    """
+    import pytest
+
+    path = tmp_path / "cache.json"
+    twin._write_cache(path, "fp1", {"a": {"x": 1}})
+    before = path.read_bytes()
+
+    def full_disk(*_a, **_k):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(twin.Path, "write_bytes", full_disk)
+    with pytest.raises(OSError):
+        twin._write_cache(path, "fp1", {"a": {"x": 1}, "b": {"x": 2}})
+    # the good checkpoint is untouched, which is what makes surviving the
+    # failure the right behaviour rather than a way of hiding it
+    assert path.read_bytes() == before
+
+    monkeypatch.undo()
+    corrupt = tmp_path / "corrupt.json"
+    corrupt.write_bytes(b"\x1f\x8b not actually a gzip stream")
+    with pytest.raises((OSError, ValueError)):
+        twin._read_cache(corrupt)
 
 
 def test_an_ethogram_row_is_scored_over_its_own_interval():
@@ -2578,3 +2634,98 @@ def test_an_ethogram_row_is_scored_over_its_own_interval():
         twin._ethogram(run, "groom", obs(120.0, 180.0))
     # and the reader itself uses it
     assert twin.read_behaviour(run, vehicle, obs(10.0, 25.0)) > 1000.0
+
+
+def test_a_measured_volume_row_is_compared_on_its_own_basis():
+    """`pk.vss` is the corpus's first constraint on how much drug is in the
+    animal, and the reader has to respect what the publication measured.
+
+    A volume reported on a blood basis and one reported on a plasma basis
+    differ by the blood:plasma ratio.  That factor is small next to the error
+    these rows were added to settle, but converting the MODEL rather than the
+    measurement is what keeps the published number in the corpus as it was
+    published -- and the alternative, silently comparing the two bases, is the
+    same class of mistake as comparing a total concentration with an unbound
+    one.
+    """
+    import types
+
+    from rattus.data.literature import CORPUS
+
+    rows = [o for o in CORPUS if o.endpoint == "pk.vss"]
+    assert rows, "the volume rows are gone"
+    assert all(o.citation for o in rows), "a volume row without its source"
+    assert any("blood_basis" in o.conditions for o in rows)
+
+    kp = {t: 2.0 for t in ("liver", "gut", "brain", "heart", "kidney",
+                           "muscle", "fat", "rest")}
+    run = types.SimpleNamespace(
+        exposure={}, disposition={"Kp_tissue": kp, "blood_plasma_ratio": 1.25})
+    plasma = twin.read_pk(run, None, types.SimpleNamespace(
+        measure="vss", conditions=()))
+    blood = twin.read_pk(run, None, types.SimpleNamespace(
+        measure="vss", conditions=("blood_basis",)))
+    assert blood == pytest.approx(plasma / 1.25)
+    # a partition coefficient of 2 everywhere means about twice body volume,
+    # which is the arithmetic the reader is doing and nothing more
+    assert 1.0 < plasma < 2.5
+
+    with pytest.raises(twin.OutOfScope):
+        twin.read_pk(types.SimpleNamespace(exposure={}, disposition={}),
+                     None, types.SimpleNamespace(measure="vss", conditions=()))
+
+
+def test_the_absorption_step_is_scored_against_a_measured_time_to_peak():
+    """A Cmax constrains absorption only together with volume and clearance;
+    a time to peak constrains it alone.
+
+    The intraperitoneal absorption cap is a ninety-second half-life and it
+    binds for most of this corpus, which is a claim about absorption that no
+    row tested.  These rows test it, and the reader must return the simulated
+    peak time in the units the rows are in -- minutes -- because an hours/
+    minutes mix-up here is a sixtyfold error that would look like a gross
+    absorption defect.
+    """
+    import types
+
+    from rattus.data.literature import CORPUS
+
+    rows = [o for o in CORPUS if o.endpoint == "pk.tmax_plasma"]
+    assert rows, "the time-to-peak rows are gone"
+    assert all(o.units == "min" for o in rows)
+    assert all(o.citation for o in rows)
+    assert all(5.0 <= o.value <= 60.0 for o in rows), [o.value for o in rows]
+
+    run = types.SimpleNamespace(exposure={"plasma_tmax_h": 0.25},
+                                disposition={})
+    assert twin.read_pk(run, None, types.SimpleNamespace(
+        measure="tmax_plasma")) == pytest.approx(15.0)
+    with pytest.raises(twin.OutOfScope):
+        twin.read_pk(types.SimpleNamespace(exposure={}, disposition={}), None,
+                     types.SimpleNamespace(measure="tmax_plasma"))
+
+
+def test_a_cmax_row_with_a_primary_source_states_its_binding_basis():
+    """The fifteen consensus Cmax rows are refused for not saying whether they
+    are total or unbound concentrations, and three of them turned out to be
+    five- to elevenfold wrong as well.
+
+    Any replacement has to arrive with both things a scoreable absolute
+    concentration needs: a stated basis and a citation.  Without the basis the
+    row is unscoreable; without the citation there is no way to tell a
+    measurement from the consensus entry it replaced, which is exactly how the
+    wrong rows survived.
+    """
+    from rattus.core.provenance import Evidence
+    from rattus.data.literature import CORPUS
+
+    measured = [o for o in CORPUS if o.endpoint == "pk.cmax_plasma"
+                and o.evidence is Evidence.MEASURED]
+    assert len(measured) >= 3, "the measured Cmax rows are gone"
+    for o in measured:
+        assert o.binding_basis in ("total", "unbound"), o.compound
+        assert o.citation, o.compound
+    names = {o.compound for o in measured}
+    assert {"amphetamine", "morphine", "clozapine"} <= names
+    amp = next(o for o in measured if o.compound == "amphetamine")
+    assert amp.value == pytest.approx(0.906, rel=1e-3)
