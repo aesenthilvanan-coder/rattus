@@ -343,6 +343,7 @@ def _assemble() -> None:
         cardiorespiratory,
         cognition,
         dialysis,
+        electrophysiology,
         endocrine,
         locomotion,
         motor,
@@ -353,7 +354,8 @@ def _assemble() -> None:
     )
 
     for mod in (locomotion, dialysis, pkinetics, occupancy, cardiorespiratory,
-                thermal, endocrine, behaviour, motor, cognition, nociception):
+                thermal, endocrine, behaviour, motor, cognition, nociception,
+                electrophysiology):
         CORPUS.extend(mod.OBSERVATIONS)
 
 

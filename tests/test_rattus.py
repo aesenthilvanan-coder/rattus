@@ -541,12 +541,46 @@ def test_d2_antagonist_and_d2_agonist_move_camp_in_opposite_directions():
 
 
 def test_d2_blockade_raises_indirect_pathway_and_output_nucleus():
+    """D2 blockade disinhibits the indirect pathway, and the pallidal rate
+    barely moves -- which is the measurement, not the pathway diagram.
+
+    This test used to assert that pallidal firing FALLS, from the textbook
+    indirect-pathway story. The rat recordings do not support that as a rate
+    effect: in awake rats high-dose haloperidol produces a 6-8 Hz oscillation
+    "not accompanied by consistent changes in the firing rate of either CPu or
+    GPe neurons" (Burkhardt et al. 2007), and an earlier study found only "a
+    moderate reduction... after fairly high doses" (Bergstrom, Bromley &
+    Walters 1982). In the subthalamic nucleus of INTACT rats haloperidol gives
+    97.5 +/- 34.9% of baseline (Hollerman & Grace 1992) -- the increase that
+    gets quoted belongs to their 6-OHDA lesioned group.
+
+    So what is asserted here is what the model can be held to: the local
+    mechanism it computes (indirect-pathway projection neurons are
+    disinhibited, because their D2 receptors are blocked) and the fact that
+    this does NOT translate into a large pallidal or subthalamic rate change,
+    which is what the recordings say. The measured rows themselves are in
+    `electro.firing_rate_*` and are scored by the scorecard; this test guards
+    the sign of the mechanism, which no single row does.
+
+    The margin matters too. The striatopallidal edge can deliver at most about
+    -2.6% to a 50 Hz nucleus for the input change this dose produces, so a
+    direct effect of a few per cent on the pallidal cell can reverse the
+    pathway's sign -- and did, while the pallidal cells carried a
+    cyclase-to-excitability coupling copied from a striatal projection neuron.
+    """
     res = _organ_run(CompoundSpec("hal", HALOPERIDOL, [DoseSpec(1.0, "iv")]))
     rates = {r["node"]: r["fold_baseline"] for r in res.neural}
     occ = {r["site"]: r for r in res.occupancy}
     assert occ["D2@dorsal_striatum"]["drug_occupancy"] > 0.5, occ["D2@dorsal_striatum"]
+    # the mechanism: blocking an inhibitory receptor on these cells releases them
     assert rates["D2_MSN"] > 1.02, rates
-    assert rates["GPe_proto"] < 1.0, rates
+    # and the pallidal rate stays near baseline, as measured.  The lower bound
+    # is as much the point as the upper one: a model that made the pallidum
+    # collapse would be reproducing a diagram rather than an animal.
+    assert 0.90 < rates["GPe_proto"] < 1.02, rates
+    # the subthalamic nucleus likewise: 97.5 +/- 34.9% of baseline in intact
+    # rats, so anything inside a tenth of baseline is consistent with it
+    assert 0.90 < rates["STN"] < 1.10, rates
 
 
 def test_autoreceptor_blockade_raises_extracellular_dopamine():

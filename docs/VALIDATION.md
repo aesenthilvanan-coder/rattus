@@ -2210,21 +2210,42 @@ on a 50 Hz nucleus. A direct effect of a few per cent is therefore enough to
 reverse the sign of the entire pathway, and the test asserting GPe < 1.0 was
 passing on a margin of about 0.3%.
 
-**The fix is what the pallidal measurement supports, not what makes the test
-pass.** Iontophoretic dopamine in rat globus pallidus has "modest effects on
-the activity of pallidal neurons": 32 per cent of cells increased by 23 +/- 2
-per cent and 18 per cent decreased, so the population-average direct effect is
-small and bidirectional -- which is not what a coupling copied from a striatal
-MSN produces. At 0.20, four independent signs come right at once:
+**The fix is what the pallidal measurement supports.** Iontophoretic dopamine
+in rat globus pallidus has "modest effects on the activity of pallidal
+neurons": 32 per cent of cells increased by 23 +/- 2 per cent and 18 per cent
+decreased, so the population-average direct effect is small and bidirectional
+-- which is not what a coupling copied from a striatal MSN produces.
 
-| node | 0.60 | **0.20** | measured |
-|---|---|---|---|
-| GPe | 1.002 | **0.986** | decrease |
-| subthalamic nucleus | 0.997 | **1.016** | increase; +20% of cells' firing at haloperidol 0.2 mg/kg iv (Kreiss et al., subthalamic firing in the 6-OHDA rat) |
-| output nucleus (SNr) | 1.036 | **1.049** | increase |
-| indirect-pathway MSNs | 1.409 | 1.359 | increase |
+### A claim made here and withdrawn two hours later
 
-One parameter, four signs, three of which no test asserts.
+This section first said that at 0.20 "four independent signs come right at
+once" -- GPe down, subthalamic nucleus up, output nucleus up, indirect-pathway
+MSNs up -- against the textbook signature of a D2 antagonist. **Then the
+recordings were read, and the rat literature does not support two of those
+four.**
+
+| node | what was claimed | what is measured |
+|---|---|---|
+| GPe | should fall | **no consistent rate change.** High-dose haloperidol in awake rats produces a 6-8 Hz oscillation "not accompanied by consistent changes in the firing RATE of either CPu or GPe neurons" (Burkhardt et al. 2007, Eur J Neurosci 26:1912). An older study: "a moderate reduction in neuronal activity but only after administration of fairly high doses" (Bergstrom, Bromley & Walters 1982) |
+| subthalamic nucleus | should rise, +20% | **97.5 +/- 34.9% of baseline** at 0.2 mg/kg cumulative iv and 94.2 +/- 47.6% at 0.8 -- no significant change in INTACT rats. The +20% belongs to the 6-OHDA LESIONED group, where 53% of cells rose by at least 20% against 7% of controls (Hollerman & Grace 1992, Brain Res 590:291). Quoting the lesioned figure as the intact one is exactly the error |
+| striatal projection neurons | should rise | **1.9 -> 0.6 Hz, a 68% FALL**, in awake freely moving rats (Yael et al. 2013) -- see below |
+
+Both 0.60 and 0.20 land inside the measured bands (GPe 1.002 and 0.986;
+subthalamic 0.997 and 1.016), so **the rate measurements do not discriminate
+between them.** The iontophoretic data is the whole of the case for 0.20, and
+the "four signs" argument was wrong. It is left here struck through rather
+than deleted because the mistake is instructive: a textbook pathway diagram
+was used as if it were data, in a document whose whole subject is the
+difference.
+
+The striatal row needs its own caveat and it is not a defeat for the model.
+Haloperidol makes a rat akinetic, the cortical drive onto the striatum
+collapses with the movement, and a projection neuron that is driven by cortex
+goes quiet. This model simulates a resting organism with a FIXED cortical
+drive, so it computes the local disinhibition -- which does raise those cells
+-- and cannot compute the behavioural loop that dominates the measurement.
+The row is in the corpus with that recorded, because a disagreement with a
+reason is worth more than an absence.
 
 **What it still is not.** The dominant D2 locus in the globus pallidus is
 PRESYNAPTIC, on striatopallidal terminals, where blockade increases GABA

@@ -146,17 +146,30 @@ def catalogue() -> list[CellSpec]:
         # to a 50 Hz nucleus for that input change, so a direct effect of a
         # few per cent is enough to reverse the sign of the whole pathway.
         #
-        # 0.20 is not chosen to make that come out: it is what the measured
-        # direct dopaminergic modulation of pallidal neurons supports.
-        # Iontophoretic dopamine in rat globus pallidus has "modest effects on
-        # the activity of pallidal neurons": 32% of cells increased by 23 +/- 2%
-        # and 18% DECREASED, so the population-average direct effect is small
-        # and bidirectional, which is not what a coupling copied from a
-        # striatal MSN produces.  With 0.20, four directions come right at
-        # once -- GPe falls, the subthalamic nucleus rises (measured: +20% of
-        # cells' firing at haloperidol 0.2 mg/kg iv), the output nucleus rises,
-        # and the indirect-pathway MSNs still rise.  One parameter, four
-        # independent signs.
+        # 0.20 is what the measured direct dopaminergic modulation of
+        # pallidal neurons supports.  Iontophoretic dopamine in rat globus
+        # pallidus has "modest effects on the activity of pallidal neurons":
+        # 32% of cells increased by 23 +/- 2% and 18% DECREASED, so the
+        # population-average direct effect is small and bidirectional, which
+        # is not what a coupling copied from a striatal MSN produces.
+        #
+        # WHAT THIS IS NOT EVIDENCE FOR, and a claim made here first and then
+        # withdrawn when the recordings were read: that the rate changes come
+        # out right.  The rat literature does not report the large pallidal
+        # rate fall the textbook indirect-pathway story predicts.  In awake
+        # rats, high-dose haloperidol produces a 6-8 Hz oscillation "not
+        # accompanied by consistent changes in the firing RATE of either CPu
+        # or GPe neurons" (Burkhardt et al. 2007), and an older study found
+        # only "a moderate reduction... after fairly high doses" (Bergstrom,
+        # Bromley & Walters 1982).  In the subthalamic nucleus of INTACT rats
+        # haloperidol gives 97.5 +/- 34.9% of baseline (Hollerman & Grace
+        # 1992); the frequently quoted increase belongs to their 6-OHDA
+        # LESIONED group.  Both 0.60 and 0.20 land inside those bands -- 1.002
+        # and 0.986 for GPe, 0.997 and 1.016 for the subthalamic nucleus -- so
+        # the rate measurements DO NOT DISCRIMINATE between them, and the
+        # iontophoretic data is the whole of the case for 0.20.  Those rows
+        # are now in the corpus (`electro.firing_rate_*`) so the next person
+        # does not have to take this on trust.
         #
         # What this still is not: the dominant D2 locus in the globus pallidus
         # is PRESYNAPTIC, on striatopallidal terminals, where blockade

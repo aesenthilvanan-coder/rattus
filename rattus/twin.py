@@ -74,6 +74,9 @@ DOMAIN_RESOLUTION = {
     "pk": "molecular",
     "occupancy": "molecular",
     "dialysis": "organ",
+    # Firing rates need the circuit and the receptor populations and nothing
+    # from the arena, so organ resolution, exactly like dialysis.
+    "electro": "organ",
     "physiology": "organ",
     "endocrine": "organ",
     "locomotion": "integrated",
@@ -1029,7 +1032,55 @@ def read_nociception(t, v, obs):
     return eff
 
 
+#: Which circuit node each measured cell class is.  Keyed like `_POOL_FOR`:
+#: the corpus names a cell type and a region, and this says what in the model
+#: is that thing.  A tuple means the measurement pooled populations the model
+#: keeps apart, and the reader averages them -- the striatal projection
+#: neurons were recorded without separating the direct and indirect pathways,
+#: so comparing either one alone would be comparing half a measurement.
+_NODE_FOR: dict[tuple[str, str], tuple[str, ...]] = {
+    ("msn", "dorsal_striatum"): ("D1_MSN", "D2_MSN"),
+    ("fsi", "dorsal_striatum"): ("fsi",),
+    ("tan", "dorsal_striatum"): ("chol_int",),
+    ("stn", "subthalamic_nucleus"): ("STN",),
+    ("epn", "entopeduncular_nucleus"): ("GPi",),
+    ("gpe", "globus_pallidus"): ("GPe_proto",),
+}
+
+
+def read_electro(t, v, obs):
+    """A measured firing rate, absolute or as a fraction of baseline.
+
+    The absolute rows test the circuit's resting fixed point, which is the
+    cheapest check in this model: no drug, no exposure chain, no pharmacology,
+    just whether the nodes sit where the electrodes say they sit.  The fold
+    rows test a pathway, and carry whatever caveat their row records -- a
+    striatal rate measured in an akinetic animal is not a quantity this model
+    can produce, because the behavioural loop that collapses the cortical
+    drive is not in it.
+    """
+    measure = obs.measure
+    if not measure.startswith("firing_rate_"):
+        raise OutOfScope(f"no reader for electro.{measure}")
+    cell = measure[len("firing_rate_"):]
+    nodes = _NODE_FOR.get((cell, obs.region))
+    if nodes is None:
+        raise OutOfScope(
+            f"no circuit node represents {cell or 'an unstated cell class'} "
+            f"in {obs.region or 'an unstated region'}")
+    rows = {r["node"]: r for r in (t.neural or [])}
+    missing = [n for n in nodes if n not in rows]
+    if missing:
+        raise OutOfScope(f"the run has no rate for {', '.join(missing)}")
+    if obs.basis == "absolute":
+        return float(np.mean([rows[n]["rate_hz"] for n in nodes]))
+    # a fraction of baseline: the engine already reports it per node, and
+    # averaging folds over a pooled measurement is what the measurement did
+    return float(np.mean([rows[n]["fold_baseline"] for n in nodes]))
+
+
 READERS: dict[str, Reader] = {
+    "electro": read_electro,
     "locomotion.distance": read_locomotion,
     "locomotion.rearing": read_rearing,
     "locomotion.stereotypy": read_stereotypy,
